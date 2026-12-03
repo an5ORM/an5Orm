@@ -84,6 +84,7 @@ export interface MigrationOp {
 export interface TableArtifacts {
   indexes?: string[];
   uniqueConstraints?: string[];
+  uniqueColumnSets?: string[][];
 }
 
 export interface MigrationSections {
@@ -240,6 +241,13 @@ export function parseSqlType(raw: string): string {
 
 export function formatDbColumnSqlType(column: DbColumn, provider: Provider = column.provider ?? DEFAULT_PROVIDER): string {
   const rawType = (column.dataType || '').trim().toUpperCase();
+  if (provider === 'sqlite') {
+    return rawType
+      .replace(/\s+/g, ' ')
+      .replace(/\(\s*/g, '(')
+      .replace(/\s*\)/g, ')')
+      .replace(/\s*,\s*/g, ',');
+  }
   if (provider === 'postgres') {
     const base = normalizePostgresType(rawType);
     if ((base === 'VARCHAR' || base === 'CHAR') && typeof column.maxLength === 'number') {
@@ -451,6 +459,7 @@ export function buildAlterColumnPreflightSql(
   provider: Provider = DEFAULT_PROVIDER
 ): string[] {
   const checks: string[] = [];
+  if (provider === 'sqlite') return checks;
   const table = quoteTableName(tableName, provider);
   const col = quoteColumnName(columnName, provider);
   const label = `${tableName}.${columnName}`;
@@ -511,6 +520,7 @@ export function buildAlterColumnPreflightSql(
 
 export function buildAddColumnPreflightSql(tableName: string, field: SchemaField, provider: Provider = DEFAULT_PROVIDER): string[] {
   const checks: string[] = [];
+  if (provider === 'sqlite') return checks;
   const table = quoteTableName(tableName, provider);
   const label = `${tableName}.${field.name}`;
   const guardedCheck = (condition: string, message: string): string => {
@@ -536,7 +546,7 @@ export function buildAddColumnPreflightSql(tableName: string, field: SchemaField
 }
 
 export function buildUniqueConstraintPreflightSql(tableName: string, fields: string[], provider: Provider = DEFAULT_PROVIDER): string[] {
-  if (fields.length === 0) return [];
+  if (fields.length === 0 || provider === 'sqlite') return [];
 
   const table = quoteTableName(tableName, provider);
   const columns = fields.map(field => quoteColumnName(field, provider));
@@ -778,6 +788,9 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
   const dialect = dialectFor(provider);
   const existingIndexes = new Set((artifacts.indexes || []).map(name => name.toLowerCase()));
   const existingUniques = new Set((artifacts.uniqueConstraints || []).map(name => name.toLowerCase()));
+  const existingUniqueColumnSets = new Set(
+    (artifacts.uniqueColumnSets || []).map(cols => cols.map(col => col.toLowerCase()).join(',')),
+  );
   const expectedIndexes = new Set<string>();
   const expectedUniques = new Set<string>();
 
@@ -785,7 +798,8 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
     if (!field.isUnique || field.isId) continue;
     const constraintName = field.uniqueName || fieldUniqueConstraintName(model, field);
     expectedUniques.add(constraintName.toLowerCase());
-    if (!existingUniques.has(constraintName.toLowerCase())) {
+    const hasInlineUnique = !dialect.supportsNamedUniqueConstraint && existingUniqueColumnSets.has(field.name.toLowerCase());
+    if (!existingUniques.has(constraintName.toLowerCase()) && !hasInlineUnique) {
       const quotedTable = quoteTableName(model.tableName, provider);
       const quotedName = dialect.quote(constraintName);
       const quotedField = dialect.quote(field.name);
@@ -794,7 +808,9 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
         table: model.tableName,
         column: field.name,
         details: field.name,
-        sql: dialect.addUniqueConstraint(quotedName, quotedTable, [quotedField]),
+        sql: dialect.supportsNamedUniqueConstraint
+          ? dialect.addUniqueConstraint(quotedName, quotedTable, [quotedField])
+          : dialect.createUniqueIndex(quotedName, quotedTable, [quotedField]),
         preflightSql: buildUniqueConstraintPreflightSql(model.tableName, [field.name], provider),
       });
     }
@@ -806,7 +822,9 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
     const fields = schemaIndexFields(definition);
     const constraintName = schemaIndexName(definition, () => compoundUniqueConstraintName(model, idx));
     expectedUniques.add(constraintName.toLowerCase());
-    if (!existingUniques.has(constraintName.toLowerCase())) {
+    const hasInlineUnique = !dialect.supportsNamedUniqueConstraint
+      && existingUniqueColumnSets.has(fields.map(field => field.toLowerCase()).join(','));
+    if (!existingUniques.has(constraintName.toLowerCase()) && !hasInlineUnique) {
       const quotedTable = quoteTableName(model.tableName, provider);
       const quotedName = dialect.quote(constraintName);
       const quotedFields = fields.map(field => dialect.quote(field));
@@ -814,7 +832,9 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
         type: 'ADD_UNIQUE',
         table: model.tableName,
         details: fields.join(', '),
-        sql: dialect.addUniqueConstraint(quotedName, quotedTable, quotedFields),
+        sql: dialect.supportsNamedUniqueConstraint
+          ? dialect.addUniqueConstraint(quotedName, quotedTable, quotedFields)
+          : dialect.createUniqueIndex(quotedName, quotedTable, quotedFields),
         preflightSql: buildUniqueConstraintPreflightSql(model.tableName, fields, provider),
       });
     }
@@ -859,7 +879,7 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
         type: 'DROP_INDEX',
         table: model.tableName,
         details: 'Index not in schema',
-        sql: provider === 'postgres'
+        sql: provider === 'postgres' || provider === 'sqlite'
           ? `-- DROP INDEX ${dialect.quote(name)}`
           : `-- DROP INDEX ${dialect.quote(name)} ON ${quoteTableName(model.tableName, provider)}`,
       });
@@ -874,7 +894,9 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
         type: 'DROP_UNIQUE',
         table: model.tableName,
         details: 'Unique constraint not in schema',
-        sql: `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`,
+        sql: provider === 'sqlite'
+          ? `-- DROP INDEX ${dialect.quote(name)}`
+          : `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`,
       });
     }
   }
@@ -914,7 +936,11 @@ export function generateColumnDiff(
 
     const schemaType = provider === 'postgres'
       ? normalizePostgresType(f.sqlType.toUpperCase())
-      : f.sqlType.toUpperCase();
+      : provider === 'sqlite'
+        ? (/^VECTOR\s*(\(|$)/i.test(f.sqlType)
+          ? 'BLOB'
+          : f.sqlType.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s*,\s*/g, ','))
+        : f.sqlType.toUpperCase();
     const dbType = formatDbColumnSqlType(existing, provider);
     const schemaNullable = f.isOptional;
     const dbNullable = Boolean(existing.isNullable);
@@ -937,6 +963,8 @@ export function generateColumnDiff(
       const statements: string[] = [];
       if (provider === 'mssql') {
         statements.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${f.sqlType}${schemaNullable ? ' NULL' : ' NOT NULL'}`);
+      } else if (provider === 'sqlite') {
+        statements.push(`-- SQLite does not support ALTER COLUMN; recreate ${table} to alter ${column}`);
       } else {
         if (typeChanged) statements.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${f.sqlType}`);
         if (nullableChanged) {
@@ -1024,12 +1052,15 @@ export async function generateDiff(
         // statement. Without this, buildIndexDiff saw the constraint missing from
         // the catalog and emitted a second, identically named one, failing on apply.
         const existingColumns = new Set(dbColumns.map(column => column.columnName.toLowerCase()));
-        const addedUniqueNames = model.fields
-          .filter(field => field.isUnique && !field.isId && !existingColumns.has(field.name.toLowerCase()))
-          .map(field => field.uniqueName ?? fieldUniqueConstraintName(model, field));
+        const addedUniqueNames = provider === 'sqlite'
+          ? []
+          : model.fields
+            .filter(field => field.isUnique && !field.isId && !existingColumns.has(field.name.toLowerCase()))
+            .map(field => field.uniqueName ?? fieldUniqueConstraintName(model, field));
         buildIndexDiff(model, {
           indexes: artifacts.indexes ?? [],
           uniqueConstraints: [...(artifacts.uniqueConstraints ?? []), ...addedUniqueNames],
+          ...(artifacts.uniqueColumnSets !== undefined ? { uniqueColumnSets: artifacts.uniqueColumnSets } : {}),
         }, ops, provider);
       }
     }
@@ -1062,15 +1093,22 @@ export async function generateDiff(
       continue;
     }
 
+    const quotedView = quoteTableName(view.tableName, provider);
+    const replaceOnSqlite = existingName !== undefined && !dialect.supportsCreateOrReplaceView;
     const previousSql = existingDefinition
-      ? dialect.createView(quoteTableName(view.tableName, provider), existingDefinition)
+      ? (replaceOnSqlite
+        ? `${dialect.dropView(quotedView)};\n${dialect.createView(quotedView, existingDefinition)}`
+        : dialect.createView(quotedView, existingDefinition))
       : undefined;
+    const createViewSql = replaceOnSqlite
+      ? `${dialect.dropView(quotedView)};\n${buildCreateViewSql(view, provider)}`
+      : buildCreateViewSql(view, provider);
 
     ops.push({
       type: 'CREATE_VIEW',
       table: view.tableName,
       details: existingName !== undefined ? 'View definition changed' : 'View not in database',
-      sql: buildCreateViewSql(view, provider),
+      sql: createViewSql,
       ...(previousSql !== undefined ? { previousSql } : {}),
     });
   }
@@ -1101,7 +1139,7 @@ export function buildMigrationFile(timestamp: string, ops: MigrationOp[], provid
     lines.push('-- migrate:preflight');
     lines.push('');
     for (const sql of preflightSql) {
-      lines.push(provider === 'postgres' && !sql.trimEnd().endsWith(';') ? `${sql};` : sql);
+      lines.push((provider === 'postgres' || provider === 'sqlite') && !sql.trimEnd().endsWith(';') ? `${sql};` : sql);
       if (provider === 'mssql') lines.push('GO');
     }
     lines.push('');
@@ -1122,7 +1160,10 @@ export function buildMigrationFile(timestamp: string, ops: MigrationOp[], provid
       lines.push(`-- WARNING: ${warning}`);
     }
     if (op.sql) {
-      lines.push(provider === 'postgres' && !op.sql.trimEnd().endsWith(';') ? `${op.sql};` : op.sql);
+      const needsSemicolon = (provider === 'postgres' || provider === 'sqlite')
+        && !op.sql.trimStart().startsWith('--')
+        && !op.sql.trimEnd().endsWith(';');
+      lines.push(needsSemicolon ? `${op.sql};` : op.sql);
     }
     if (provider === 'mssql' && op.type === 'CREATE_VIEW') lines.push('GO');
     lines.push('');
@@ -1168,15 +1209,20 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
     if (op.type === 'ADD_INDEX') {
       const indexName = matchCaptured(op.sql, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
       if (indexName) {
-        lines.push(provider === 'postgres'
+        lines.push(provider === 'postgres' || provider === 'sqlite'
           ? `DROP INDEX ${dialect.quote(indexName.replace(/""/g, '"'))}`
           : `DROP INDEX ${dialect.quote(indexName)} ON ${table}`);
       }
       continue;
     }
     if (op.type === 'ADD_UNIQUE') {
-      const constraintName = matchCaptured(op.sql, /ADD\s+CONSTRAINT\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
-      if (constraintName) lines.push(`ALTER TABLE ${table} DROP CONSTRAINT ${dialect.quote(constraintName.replace(/""/g, '"'))}`);
+      if (provider === 'sqlite') {
+        const indexName = matchCaptured(op.sql, /CREATE\s+UNIQUE\s+INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
+        if (indexName) lines.push(`DROP INDEX ${dialect.quote(indexName.replace(/""/g, '"'))}`);
+      } else {
+        const constraintName = matchCaptured(op.sql, /ADD\s+CONSTRAINT\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
+        if (constraintName) lines.push(`ALTER TABLE ${table} DROP CONSTRAINT ${dialect.quote(constraintName.replace(/""/g, '"'))}`);
+      }
       continue;
     }
     if (op.sql && !op.sql.trim().startsWith('--')) {
@@ -1282,6 +1328,91 @@ export function splitSqlBatches(sql: string): string[] {
         .filter(line => line && !line.startsWith('--'));
       return nonCommentLines.length > 0;
     });
+}
+
+/**
+ * Splits a SQL script into individual semicolon-delimited statements for drivers
+ * (such as SQLite `prepare().run()`) that execute one statement per call.
+ */
+export function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let mode: 'normal' | 'single' | 'double' | 'bracket' | 'line-comment' | 'block-comment' = 'normal';
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!;
+    const next = sql[i + 1] ?? '';
+
+    if (mode === 'line-comment') {
+      current += ch;
+      if (ch === '\n') mode = 'normal';
+      continue;
+    }
+    if (mode === 'block-comment') {
+      current += ch;
+      if (ch === '*' && next === '/') {
+        current += next;
+        i++;
+        mode = 'normal';
+      }
+      continue;
+    }
+    if (mode === 'single') {
+      current += ch;
+      if (ch === "'") {
+        if (next === "'") { current += next; i++; }
+        else mode = 'normal';
+      }
+      continue;
+    }
+    if (mode === 'double') {
+      current += ch;
+      if (ch === '"') {
+        if (next === '"') { current += next; i++; }
+        else mode = 'normal';
+      }
+      continue;
+    }
+    if (mode === 'bracket') {
+      current += ch;
+      if (ch === ']') {
+        if (next === ']') { current += next; i++; }
+        else mode = 'normal';
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      current += ch + next;
+      i++;
+      mode = 'line-comment';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      current += ch + next;
+      i++;
+      mode = 'block-comment';
+      continue;
+    }
+    if (ch === "'") { current += ch; mode = 'single'; continue; }
+    if (ch === '"') { current += ch; mode = 'double'; continue; }
+    if (ch === '[') { current += ch; mode = 'bracket'; continue; }
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed && trimmed.split(/\r?\n/).some(line => { const t = line.trim(); return t !== '' && !t.startsWith('--'); })) {
+        statements.push(trimmed);
+      }
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail && tail.split(/\r?\n/).some(line => { const t = line.trim(); return t !== '' && !t.startsWith('--'); })) {
+    statements.push(tail);
+  }
+  return statements;
 }
 
 export function parseRollbackSelection(args: string[], applied: AppliedMigrationRef[]): { count: number; label: string } {

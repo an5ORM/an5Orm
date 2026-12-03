@@ -60,6 +60,7 @@ export interface MigrationOp {
 export interface TableArtifacts {
     indexes?: string[];
     uniqueConstraints?: string[];
+    uniqueColumnSets?: string[][];
 }
 export interface MigrationSections {
     preflight: string;
@@ -127,6 +128,11 @@ export declare function buildMigrationFile(timestamp: string, ops: MigrationOp[]
 export declare function buildDownMigrationSql(ops: MigrationOp[], provider?: Provider): string;
 export declare function parseMigrationSections(sql: string): MigrationSections;
 export declare function splitSqlBatches(sql: string): string[];
+/**
+ * Splits a SQL script into individual semicolon-delimited statements for drivers
+ * (such as SQLite `prepare().run()`) that execute one statement per call.
+ */
+export declare function splitSqlStatements(sql: string): string[];
 export declare function parseRollbackSelection(args: string[], applied: AppliedMigrationRef[]): {
     count: number;
     label: string;

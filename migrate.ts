@@ -31,6 +31,7 @@ import {
   parseRollbackSelection,
   parseSchemaText,
   splitSqlBatches,
+  splitSqlStatements,
   tableIdentityName,
   isValidMigrationId,
   verifyAppliedMigrations,
@@ -102,7 +103,7 @@ async function withMigrationLock<T>(
       if (typeof lockResult !== 'number' || lockResult < 0) {
         throw new Error(`Could not acquire the SQL Server migration lock (result: ${String(lockResult)}).`);
       }
-    } else {
+    } else if (migrationProvider === 'postgres') {
       await tx.exec(`SELECT pg_advisory_xact_lock(hashtext('an5Orm:db:migrations')::bigint)`);
     }
     return operation(tx);
@@ -145,6 +146,25 @@ function parseSchema(): SchemaModel[] {
 // ─── Database Introspection ──────────────────────────────────────────────────
 
 async function introspectTable(tableName: string): Promise<DbColumn[]> {
+  if (migrationProvider === 'sqlite') {
+    const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+    const rows = await (await getDb()).$queryRawUnsafe<{
+      name: string;
+      type: string | null;
+      notnull: number;
+      dflt_value: string | null;
+      pk: number;
+    }>(`PRAGMA table_info(${migrationDialect.quoteTable(bareName)})`);
+    return rows.map((row) => ({
+      columnName: row.name,
+      dataType: (row.type ?? '').trim() || 'TEXT',
+      isNullable: row.notnull === 0 && row.pk === 0,
+      isPrimaryKey: row.pk > 0,
+      isIdentity: row.pk > 0 && /^INTEGER$/i.test((row.type ?? '').trim()),
+      defaultValue: row.dflt_value ?? undefined,
+      provider: 'sqlite',
+    }));
+  }
   if (migrationProvider === 'postgres') {
     const { schema, name } = postgresTableParts(tableName);
     const schemaPredicate = schema ? 'c.table_schema = @p_1' : 'c.table_schema = current_schema()';
@@ -201,6 +221,17 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
 }
 
 async function getExistingTables(): Promise<string[]> {
+  if (migrationProvider === 'sqlite') {
+    const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table'
+        AND name NOT LIKE 'sqlite_%'
+        AND name <> '_an5_migrations'
+      ORDER BY name
+    `);
+    return rows.map(row => row.name);
+  }
   if (migrationProvider === 'postgres') {
     await getPostgresDefaultSchema();
     const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
@@ -225,6 +256,15 @@ async function getExistingTables(): Promise<string[]> {
 }
 
 async function getExistingViews(): Promise<string[]> {
+  if (migrationProvider === 'sqlite') {
+    const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'view'
+      ORDER BY name
+    `);
+    return rows.map(row => row.name);
+  }
   if (migrationProvider === 'postgres') {
     await getPostgresDefaultSchema();
     const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
@@ -249,6 +289,14 @@ async function getExistingViews(): Promise<string[]> {
 }
 
 async function introspectViewDefinition(viewName: string): Promise<string | null> {
+  if (migrationProvider === 'sqlite') {
+    const bareName = viewName.replace(/^\[|\]$|^"|"$/g, '');
+    const rows = await (await getDb()).$queryRawUnsafe<{ definition: string | null }>(
+      `SELECT sql AS definition FROM sqlite_master WHERE type = 'view' AND name = @p_0`,
+      bareName,
+    );
+    return rows[0]?.definition ?? null;
+  }
   if (migrationProvider === 'postgres') {
     const { schema, name } = postgresTableParts(viewName);
     const schemaPredicate = schema ? 'schemaname = @p_1' : 'schemaname = current_schema()';
@@ -314,6 +362,16 @@ function checksum(content: string): string {
 }
 
 async function ensureMigrationTable(executor: MigrationExecutor): Promise<void> {
+  if (migrationProvider === 'sqlite') {
+    await migrationExecute(executor, `
+      CREATE TABLE IF NOT EXISTS ${migrationTableName} (
+        ${migrationDialect.quote('id')} TEXT PRIMARY KEY,
+        ${migrationDialect.quote('checksum')} TEXT NOT NULL,
+        ${migrationDialect.quote('appliedAt')} TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      )
+    `);
+    return;
+  }
   if (migrationProvider === 'postgres') {
     await migrationExecute(executor, `
       CREATE TABLE IF NOT EXISTS ${migrationTableName} (
@@ -335,6 +393,13 @@ async function ensureMigrationTable(executor: MigrationExecutor): Promise<void> 
 }
 
 async function migrationTableExists(executor: MigrationExecutor): Promise<boolean> {
+  if (migrationProvider === 'sqlite') {
+    const rows = await migrationQuery<{ name: string }>(
+      executor,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_an5_migrations'`,
+    );
+    return rows.length > 0;
+  }
   if (migrationProvider === 'postgres') {
     const rows = await migrationQuery<{ exists: boolean }>(
       executor,
@@ -366,7 +431,8 @@ async function getAppliedMigrations(
 }
 
 async function executeBatches(executor: { _executeRaw?: (sql: string, params?: Record<string, any>) => Promise<number>; $executeRawUnsafe?: (sql: string, ...values: any[]) => Promise<number> }, sql: string): Promise<void> {
-  for (const batch of splitSqlBatches(sql)) {
+  const units = migrationProvider === 'sqlite' ? splitSqlStatements(sql) : splitSqlBatches(sql);
+  for (const batch of units) {
     if (executor._executeRaw) {
       await executor._executeRaw(batch);
     } else if (executor.$executeRawUnsafe) {
@@ -387,6 +453,45 @@ function printBatches(title: string, sql: string): void {
 }
 
 async function introspectTableArtifacts(tableName: string): Promise<TableArtifacts> {
+  if (migrationProvider === 'sqlite') {
+    const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+    const db = await getDb();
+    const indexRows = await db.$queryRawUnsafe<{ name: string; sql: string | null }>(`
+      SELECT name, sql
+      FROM sqlite_master
+      WHERE type = 'index'
+        AND tbl_name = @p_0
+        AND name NOT LIKE 'sqlite_autoindex_%'
+    `, bareName);
+
+    const indexes: string[] = [];
+    const uniqueConstraints: string[] = [];
+    for (const row of indexRows) {
+      if (row.sql && /^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(row.sql)) {
+        uniqueConstraints.push(row.name);
+      } else {
+        indexes.push(row.name);
+      }
+    }
+
+    const uniqueColumnSets: string[][] = [];
+    const pragmaIndexes = await db.$queryRawUnsafe<{ name: string; unique: number }>(
+      `PRAGMA index_list(${migrationDialect.quoteTable(bareName)})`,
+    );
+    for (const idx of pragmaIndexes) {
+      if (!idx.unique) continue;
+      const cols = await db.$queryRawUnsafe<{ seqno: number; name: string | null }>(
+        `PRAGMA index_info(${migrationDialect.quote(idx.name)})`,
+      );
+      const ordered = cols
+        .filter((col): col is { seqno: number; name: string } => typeof col.name === 'string')
+        .sort((a, b) => a.seqno - b.seqno)
+        .map(col => col.name);
+      if (ordered.length > 0) uniqueColumnSets.push(ordered);
+    }
+
+    return { indexes, uniqueConstraints, uniqueColumnSets };
+  }
   if (migrationProvider === 'postgres') {
     const { schema, name } = postgresTableParts(tableName);
     const schemaPredicate = schema ? 'n.nspname = @p_1' : 'n.nspname = current_schema()';

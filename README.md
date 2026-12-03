@@ -130,15 +130,16 @@ Then run them with `npm run generate`, `npm run db:push`, etc.
 
 ### Migration safety and provider support
 
-`db:migrate` supports SQL Server and PostgreSQL. MySQL, SQLite and Google Sheets
+`db:migrate` supports SQL Server, PostgreSQL, and SQLite. MySQL and Google Sheets
 are rejected explicitly until their DDL and concurrency semantics are implemented.
 `apply --preview` and `rollback --preview` display the SQL under a transaction-
 scoped migration lock; they do not create the migration history table or execute
 migration SQL.
 
-SQL Server uses an exclusive application lock; PostgreSQL uses a transaction-
-scoped advisory lock. Both re-read migration history while holding the lock and
-commit each migration's SQL and history/checksum update in the same transaction.
+SQL Server uses an exclusive application lock, PostgreSQL uses a transaction-scoped
+advisory lock, and SQLite serializes writes through its database transaction. All
+three re-read migration history while holding the transaction and commit each
+migration's SQL and history/checksum update atomically.
 If another process changes rollback history after a rollback is selected, the
 command stops and asks you to inspect status and retry rather than rolling back a
 different migration.

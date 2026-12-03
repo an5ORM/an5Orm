@@ -451,8 +451,9 @@ test('the refusal says which command, which provider and what to do', () => {
 
   assert.equal(migrationProviderError('mssql', 'db:migrate:apply'), null);
   assert.equal(migrationProviderError('postgres', 'db:migrate:apply'), null);
+  assert.equal(migrationProviderError('sqlite', 'db:migrate:apply'), null);
   const unsupported = migrationProviderError('mysql', 'db:migrate:apply');
-  assert.match(unsupported, /currently supports SQL Server and PostgreSQL/);
+  assert.match(unsupported, /currently supports SQL Server, PostgreSQL, and SQLite/);
   assert.match(unsupported, /MySQL is not supported by the migration engine yet/);
   assert.match(migrationProviderError('googlesheets', 'db:migrate'), /requires relational DDL/);
 });
