@@ -714,9 +714,12 @@ model Post {
   assertIncludes(filters, 'pub struct RelationFilter<T>');
 
   const modelSrc = fs.readFileSync(path.join(outDir, 'src', 'models.rs'), 'utf8');
+  assertIncludes(modelSrc, 'use std::collections::BTreeMap;');
+  assertIncludes(modelSrc, 'pub count: Option<BTreeMap<String, i64>>,');
   assertIncludes(modelSrc, 'pub posts: Option<ListRelationFilter<PostWhereInput>>');
   assertIncludes(modelSrc, 'pub author: Option<RelationFilter<AuthorWhereInput>>');
   assertIncludes(modelSrc, 'pub include: Option<serde_json::Value>,');
+  assertIncludes(modelSrc, 'pub struct AuthorFindUniqueArgs {\n    #[serde(default, skip_serializing_if = "Option::is_none")]\n    pub where_: Option<AuthorWhereInput>,\n    #[serde(default, skip_serializing_if = "Option::is_none")]\n    pub select: Option<Vec<String>>,\n    #[serde(default, skip_serializing_if = "Option::is_none")]\n    pub include: Option<serde_json::Value>,\n}');
   assertIncludes(modelSrc, 'pub struct AuthorAggregateArgs');
   assertIncludes(modelSrc, 'pub struct AuthorUpsertArgs');
   assertIncludes(modelSrc, 'pub struct AuthorCountAggregateFilter');
@@ -918,6 +921,12 @@ model MetricItem {
   assertIncludes(swiftMetric, 'public let count: Int?');
   assertIncludes(swiftMetric, 'public var relationCounts: [String: Int]? = nil');
   assertIncludes(swiftMetric, 'self.relationCounts = row.relationCounts');
+
+  const rustDir = path.join(tmpRoot, 'rust-collision');
+  new RustGenerator(rustDir).generate(models);
+  const rustModels = fs.readFileSync(path.join(rustDir, 'src', 'models.rs'), 'utf8');
+  assertIncludes(rustModels, 'pub count: i32,');
+  assertIncludes(rustModels, '#[serde(default, rename = "_count", skip_serializing_if = "Option::is_none")]\n    pub relation_counts: Option<BTreeMap<String, i64>>,');
 });
 
 test("Go generator emits ListRelationFilter, RelationFilter, BoolFilter.Not, and RelationMap metadata", async () => {

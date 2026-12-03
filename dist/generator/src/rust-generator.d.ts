@@ -8,6 +8,7 @@ export declare class RustGenerator {
     private generateCargoToml;
     private generateLibRs;
     private generateFiltersRs;
+    private countPropertyName;
     private generateModelsRs;
     private buildModelsBody;
     private generateMetadataRs;
