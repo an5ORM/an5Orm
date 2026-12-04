@@ -1,10 +1,10 @@
 /**
  * Pure helpers for `db:pull`.
  *
- * Reading SQL Server catalogs and writing schema files lives in `pull.ts`, which
- * starts a connection as soon as it is imported. The decisions it makes about the
- * text — which block to replace, how a view becomes a `view` block — are here so
- * they can be tested without a database.
+ * Reading the SQL Server and SQLite catalogs and writing schema files lives in
+ * `pull.ts`, which starts a connection as soon as it is imported. The decisions it
+ * makes about the text — which block to replace, how a view becomes a `view`
+ * block — are here so they can be tested without a database.
  */
 import { viewSqlBody } from './dialect';
 import { PROVIDER_FIELD_TYPES, Provider } from './field-types';

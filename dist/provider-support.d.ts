@@ -4,11 +4,12 @@ import { Provider } from './generator/src/field-types';
  *
  * `db:push` is not among them: it goes through the dialect layer in
  * `./generator/src/dialect`, so it writes the DDL each provider understands.
- * `db:pull` and `db:cleanup` do not — they read SQL Server catalogs, quote
- * identifiers with brackets, and emit T-SQL. Running them against another database
- * fails on the first catalog query with a driver error that says nothing about the
- * real problem, or worse, half-applies a change before it does. So the provider is
- * checked up front, where the message can name it.
+ * `db:pull` is not either: it reads the SQL Server and SQLite catalogs and is
+ * gated by `pullProviderError()` below. `db:cleanup` is the one that still emits
+ * T-SQL against `sys.*`; running it against another database fails on the first
+ * catalog query with a driver error that says nothing about the real problem, or
+ * worse, half-applies a change before it does. So the provider is checked up
+ * front, where the message can name it.
  *
  * Not a reason to narrow the type tables though: the tables describe what each
  * provider accepts, which is what the generated client and the schema files must
