@@ -16,9 +16,21 @@ import { PROVIDER_LABELS, Provider } from './generator/src/field-types';
  * stay within, whoever runs the commands.
  */
 export const SQL_SERVER_ONLY_COMMANDS: Record<string, string> = {
-  'db:pull': 'read the catalog and write schema files',
   'db:cleanup': 'drop tables and foreign keys that are no longer in the schema',
 };
+
+/**
+ * Why `db:pull` cannot run against this provider, or null when it can.
+ */
+export function pullProviderError(provider: Provider, command = 'db:pull'): string | null {
+  if (provider === 'mssql' || provider === 'sqlite') return null;
+  return (
+    `❌ ${command} currently supports SQL Server and SQLite, but the connection string selects ` +
+    `${PROVIDER_LABELS[provider]}.\n` +
+    `   ${command} reads database catalog metadata to write schema files, and ` +
+    `${PROVIDER_LABELS[provider]} catalog introspection is not supported yet.`
+  );
+}
 
 /**
  * Why a command cannot run against this provider, or null when it can.

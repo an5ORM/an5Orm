@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **`db:pull` for SQLite** — introspect SQLite tables, indexes, defaults and views into `.an5` files alongside SQL Server. Declared column types are kept when `PROVIDER_FIELD_TYPES.sqlite` accepts them and otherwise mapped through SQLite's type-affinity rules (`INT` → `INTEGER`, `CHAR`/`CLOB`/`TEXT` → `TEXT`, `BLOB` → `BLOB`, and so on), so untyped view expressions still produce a usable schema. Providers other than SQL Server and SQLite are refused by `pullProviderError()`, which names the provider and why `db:pull` cannot introspect it.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added

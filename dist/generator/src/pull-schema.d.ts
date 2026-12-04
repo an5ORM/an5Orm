@@ -1,3 +1,4 @@
+import { Provider } from './field-types';
 /** One column as `sys.columns`/`sys.types` describe it. */
 export interface PulledColumn {
     columnName: string;
@@ -16,6 +17,14 @@ export interface PulledColumn {
  * Tables and views describe their columns the same way, so they share this.
  */
 export declare function sqlServerTypeForColumn(col: PulledColumn): string;
+/**
+ * The schema type of an introspected SQLite column.
+ *
+ * Preserves declared types that `PROVIDER_FIELD_TYPES.sqlite` accepts (including
+ * parameterized forms like `VARCHAR(255)`), and falls back through SQLite's
+ * type-affinity rules for untyped view expressions or driver-specific spellings.
+ */
+export declare function sqliteTypeForColumn(col: Pick<PulledColumn, 'dataType'>): string;
 /**
  * Where `keyword Name { ... }` starts and ends in a schema file.
  *
@@ -53,4 +62,5 @@ export declare function buildViewBlock(input: {
     schemaName: string;
     columns: readonly PulledColumn[];
     definition: string | null | undefined;
+    provider?: Provider;
 }): string | null;

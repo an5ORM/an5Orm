@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.sqlServerTypeForColumn = sqlServerTypeForColumn;
+exports.sqliteTypeForColumn = sqliteTypeForColumn;
 exports.blockRange = blockRange;
 exports.qualifiedBlockKey = qualifiedBlockKey;
 exports.blockNameForObject = blockNameForObject;
@@ -14,6 +15,7 @@ exports.buildViewBlock = buildViewBlock;
  * they can be tested without a database.
  */
 const dialect_1 = require("./dialect");
+const field_types_1 = require("./field-types");
 /**
  * The schema type of an introspected SQL Server column.
  *
@@ -46,6 +48,41 @@ function sqlServerTypeForColumn(col) {
         sqlType = `${sqlType.toUpperCase()}(${col.precision}, ${col.scale})`;
     }
     return sqlType;
+}
+/**
+ * The schema type of an introspected SQLite column.
+ *
+ * Preserves declared types that `PROVIDER_FIELD_TYPES.sqlite` accepts (including
+ * parameterized forms like `VARCHAR(255)`), and falls back through SQLite's
+ * type-affinity rules for untyped view expressions or driver-specific spellings.
+ */
+function sqliteTypeForColumn(col) {
+    const normalized = (col.dataType || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, ' ')
+        .replace(/\(\s*/g, '(')
+        .replace(/\s*\)/g, ')')
+        .replace(/\s*,\s*/g, ',');
+    if (!normalized)
+        return 'TEXT';
+    const base = normalized.replace(/\(.*\)$/, '').trim();
+    if (Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.sqlite, base)) {
+        return normalized;
+    }
+    if (base.includes('INT'))
+        return 'INTEGER';
+    if (base.includes('CHAR') || base.includes('CLOB') || base.includes('TEXT') || base.includes('STR'))
+        return 'TEXT';
+    if (base.includes('BLOB') || base.includes('BIN') || base.includes('BYTE'))
+        return 'BLOB';
+    if (base.includes('REAL') || base.includes('FLOA') || base.includes('DOUB'))
+        return 'REAL';
+    if (base.includes('BOOL'))
+        return 'BOOLEAN';
+    if (base.includes('DATE') || base.includes('TIME'))
+        return 'DATETIME';
+    return 'NUMERIC';
 }
 /**
  * Where `keyword Name { ... }` starts and ends in a schema file.
@@ -110,7 +147,8 @@ function buildViewBlock(input) {
         return null;
     const lines = [`view ${input.modelName} {`];
     for (const col of input.columns) {
-        lines.push(`  ${col.columnName} ${sqlServerTypeForColumn(col)}${col.isNullable ? '?' : ''}`);
+        const colType = input.provider === 'sqlite' ? sqliteTypeForColumn(col) : sqlServerTypeForColumn(col);
+        lines.push(`  ${col.columnName} ${colType}${col.isNullable ? '?' : ''}`);
     }
     if (input.viewName !== input.modelName.toLowerCase() + 's') {
         lines.push('', `  @@map("${input.viewName}")`);

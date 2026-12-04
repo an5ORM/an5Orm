@@ -8,6 +8,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const adapters_1 = require("@an5/adapters");
 const config_1 = require("./generator/src/config");
+const dialect_1 = require("./generator/src/dialect");
 const pull_schema_1 = require("./generator/src/pull-schema");
 const provider_support_1 = require("./provider-support");
 const rootDir = process.cwd();
@@ -28,8 +29,8 @@ async function getDb() {
  * globals so it can be imported and tested anywhere; only the command files, which
  * are Node programs, do the exiting.
  */
-function refuseIfNotSqlServer(provider, command) {
-    const message = (0, provider_support_1.sqlServerOnlyError)(provider, command);
+function refuseUnsupportedPullProvider(provider, command) {
+    const message = (0, provider_support_1.pullProviderError)(provider, command);
     if (message === null)
         return;
     console.error(message);
@@ -44,31 +45,42 @@ function legacyBlockName(objectName) {
     return objectName.charAt(0).toUpperCase() + objectName.slice(1).replace(/s$/, "");
 }
 async function pull() {
-    // Reads sys.tables/sys.columns and writes MSSQL-shaped type names, so another
-    // provider would fail on the first catalog query with a driver error that says
-    // nothing about the connection string being wrong.
-    refuseIfNotSqlServer((0, config_1.providerFromConfig)(config, process.env), "db:pull");
+    const provider = (0, config_1.providerFromConfig)(config, process.env);
+    refuseUnsupportedPullProvider(provider, "db:pull");
     console.log("🔍 Pulling schema from database...");
     const db = await getDb();
+    const isSqlite = provider === "sqlite";
+    const sqliteDialect = (0, dialect_1.dialectFor)("sqlite");
     // Safely detect if the SQL Server catalog supports native VECTOR metadata columns
     let hasVectorCatalog = false;
-    try {
-        const vecCheck = await db.$queryRawUnsafe(`SELECT COL_LENGTH('sys.columns', 'vector_dimensions') AS hasVec`);
-        hasVectorCatalog = !!(vecCheck?.[0]?.hasVec);
-    }
-    catch {
-        hasVectorCatalog = false;
+    if (!isSqlite) {
+        try {
+            const vecCheck = await db.$queryRawUnsafe(`SELECT COL_LENGTH('sys.columns', 'vector_dimensions') AS hasVec`);
+            hasVectorCatalog = !!(vecCheck?.[0]?.hasVec);
+        }
+        catch {
+            hasVectorCatalog = false;
+        }
     }
     const vectorColumnSelect = hasVectorCatalog
         ? ",\n          c.vector_dimensions AS vectorDimensions,\n          c.vector_base_type_desc AS vectorBaseType"
         : "";
-    const tables = await db.$queryRawUnsafe(`
-    SELECT s.name AS schemaName, t.name AS tableName
-    FROM sys.tables t
-    JOIN sys.schemas s ON t.schema_id = s.schema_id
-    WHERE t.is_ms_shipped = 0
-    ORDER BY t.name
-  `);
+    const tables = isSqlite
+        ? (await db.$queryRawUnsafe(`
+        SELECT name AS tableName, sql AS tableSql
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name NOT LIKE 'sqlite_%'
+          AND name <> '_an5_migrations'
+        ORDER BY name
+      `)).map((row) => ({ schemaName: "", tableName: row.tableName, tableSql: row.tableSql }))
+        : await db.$queryRawUnsafe(`
+        SELECT s.name AS schemaName, t.name AS tableName
+        FROM sys.tables t
+        JOIN sys.schemas s ON t.schema_id = s.schema_id
+        WHERE t.is_ms_shipped = 0
+        ORDER BY t.name
+      `);
     // Load existing schema files
     const fileContents = {};
     const modelToFileMap = {}; // modelName -> fileName
@@ -133,56 +145,95 @@ async function pull() {
     const existingModelNames = new Set(Object.keys(modelToFileMap));
     const generatedModels = {};
     for (const table of tables) {
-        const { tableName, schemaName } = table;
+        const { tableName, schemaName, tableSql } = table;
         console.log(`Introspecting table [${tableName}]...`);
         // Get columns
-        const columns = await db.$queryRawUnsafe(`
-      SELECT
-          c.name AS columnName,
-          ty.name AS dataType,
-          c.max_length AS maxLength,
-          c.precision AS precision,
-          c.scale AS scale,
-          c.is_nullable AS isNullable,
-          c.is_identity AS isIdentity,
-          pk.is_primary_key AS isPrimaryKey,
-          d.definition AS defaultValue${vectorColumnSelect}
-      FROM sys.columns c
-      JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-      LEFT JOIN (
-          SELECT ic.object_id, ic.column_id, i.is_primary_key
-          FROM sys.index_columns ic
-          JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-          WHERE i.is_primary_key = 1
-      ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
-      LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
-      WHERE c.object_id = OBJECT_ID(@p_0)
-      ORDER BY c.column_id
-    `, tableName);
-        // Get indexes
-        const indexes = await (await getDb()).$queryRawUnsafe(`
-      SELECT
-          i.name AS indexName,
-          i.is_unique AS isUnique,
-          i.is_primary_key AS isPrimaryKey,
-          c.name AS columnName,
-          ic.key_ordinal AS keyOrdinal
-      FROM sys.indexes i
-      JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
-      JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
-      WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
-      ORDER BY i.name, ic.key_ordinal
-    `, tableName);
-        const indexGroups = {};
-        for (const idx of indexes) {
-            if (!indexGroups[idx.indexName]) {
-                indexGroups[idx.indexName] = {
-                    isUnique: idx.isUnique === 1 || idx.isUnique === true,
-                    isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-                    columns: []
+        const columns = isSqlite
+            ? (await db.$queryRawUnsafe(`PRAGMA table_info(${sqliteDialect.quoteTable(tableName)})`)).map((row) => {
+                const trimmedType = (row.type ?? "").trim();
+                const isAutoIncrement = row.pk === 1 &&
+                    /^INTEGER$/i.test(trimmedType) &&
+                    /\bAUTOINCREMENT\b/i.test(tableSql ?? "");
+                return {
+                    columnName: row.name,
+                    dataType: trimmedType || "TEXT",
+                    maxLength: 0,
+                    precision: 0,
+                    scale: 0,
+                    isNullable: row.notnull === 0 && row.pk === 0,
+                    isIdentity: isAutoIncrement,
+                    isPrimaryKey: row.pk > 0,
+                    defaultValue: row.dflt_value,
                 };
+            })
+            : await db.$queryRawUnsafe(`
+          SELECT
+              c.name AS columnName,
+              ty.name AS dataType,
+              c.max_length AS maxLength,
+              c.precision AS precision,
+              c.scale AS scale,
+              c.is_nullable AS isNullable,
+              c.is_identity AS isIdentity,
+              pk.is_primary_key AS isPrimaryKey,
+              d.definition AS defaultValue${vectorColumnSelect}
+          FROM sys.columns c
+          JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+          LEFT JOIN (
+              SELECT ic.object_id, ic.column_id, i.is_primary_key
+              FROM sys.index_columns ic
+              JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+              WHERE i.is_primary_key = 1
+          ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
+          LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
+          WHERE c.object_id = OBJECT_ID(@p_0)
+          ORDER BY c.column_id
+        `, tableName);
+        // Get indexes
+        const indexGroups = {};
+        if (isSqlite) {
+            const pragmaIndexes = await db.$queryRawUnsafe(`PRAGMA index_list(${sqliteDialect.quoteTable(tableName)})`);
+            for (const idx of pragmaIndexes) {
+                if (idx.origin === "pk")
+                    continue;
+                const infoRows = await db.$queryRawUnsafe(`PRAGMA index_info(${sqliteDialect.quote(idx.name)})`);
+                const cols = infoRows
+                    .filter((r) => typeof r.name === "string")
+                    .sort((a, b) => a.seqno - b.seqno)
+                    .map((r) => r.name);
+                if (cols.length > 0) {
+                    indexGroups[idx.name] = {
+                        isUnique: idx.unique === 1,
+                        isPrimaryKey: false,
+                        columns: cols,
+                    };
+                }
             }
-            indexGroups[idx.indexName].columns.push(idx.columnName);
+        }
+        else {
+            const indexes = await db.$queryRawUnsafe(`
+        SELECT
+            i.name AS indexName,
+            i.is_unique AS isUnique,
+            i.is_primary_key AS isPrimaryKey,
+            c.name AS columnName,
+            ic.key_ordinal AS keyOrdinal
+        FROM sys.indexes i
+        JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+        JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+        WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
+        ORDER BY i.name, ic.key_ordinal
+      `, tableName);
+            for (const idx of indexes) {
+                if (!indexGroups[idx.indexName]) {
+                    indexGroups[idx.indexName] = {
+                        isUnique: idx.isUnique === 1 || idx.isUnique === true,
+                        isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
+                        columns: []
+                    };
+                }
+                indexGroups[idx.indexName].columns.push(idx.columnName);
+            }
         }
         const uniqueColumns = new Set();
         const compoundUniques = [];
@@ -257,7 +308,7 @@ async function pull() {
         let modelStr = `model ${modelName} {\n`;
         for (const col of columns) {
             const { columnName, dataType, isNullable, isPrimaryKey, isIdentity, defaultValue } = col;
-            const sqlType = (0, pull_schema_1.sqlServerTypeForColumn)(col);
+            const sqlType = isSqlite ? (0, pull_schema_1.sqliteTypeForColumn)(col) : (0, pull_schema_1.sqlServerTypeForColumn)(col);
             const dt = dataType.toLowerCase();
             const optional = isNullable ? "?" : "";
             let attributes = "";
@@ -268,27 +319,32 @@ async function pull() {
             if (uniqueColumns.has(columnName) && !isPrimaryKey)
                 attributes += " @unique";
             if (defaultValue) {
-                if (defaultValue.includes("newid()")) {
+                const lowerDefault = String(defaultValue).toLowerCase();
+                if (lowerDefault.includes("newid()")) {
                     attributes += " @default(uuid())";
                 }
-                else if (defaultValue.includes("getdate()") || defaultValue.includes("sysdatetime()")) {
+                else if (lowerDefault.includes("getdate()") ||
+                    lowerDefault.includes("sysdatetime()") ||
+                    lowerDefault.includes("current_timestamp") ||
+                    lowerDefault.includes("strftime(")) {
                     attributes += " @default(now())";
                 }
                 else {
-                    const cleaned = defaultValue.replace(/^\(+(.*?)\)+$/, '$1');
-                    if (dt === "bit") {
+                    const cleaned = String(defaultValue).trim().replace(/^\(+(.*?)\)+$/, '$1').trim();
+                    const baseDt = dt.replace(/\(.*\)$/, "").trim();
+                    if (baseDt === "bit" || baseDt === "boolean" || baseDt === "bool") {
                         if (cleaned === "1" || cleaned.toLowerCase() === "true")
                             attributes += " @default(true)";
                         else if (cleaned === "0" || cleaned.toLowerCase() === "false")
                             attributes += " @default(false)";
                     }
-                    else if (dt === "int" || dt === "float" || dt === "bigint" || dt === "decimal" || dt === "numeric") {
-                        if (!isNaN(Number(cleaned)))
+                    else if (["int", "integer", "float", "real", "double", "bigint", "smallint", "tinyint", "decimal", "numeric"].includes(baseDt)) {
+                        if (cleaned !== "" && !isNaN(Number(cleaned)))
                             attributes += ` @default(${cleaned})`;
                     }
-                    else if (dt === "nvarchar" || dt === "varchar") {
+                    else if (["nvarchar", "varchar", "text", "char", "nchar"].includes(baseDt)) {
                         if (cleaned.startsWith("'") && cleaned.endsWith("'")) {
-                            const val = cleaned.slice(1, -1).replace(/"/g, '\\"');
+                            const val = cleaned.slice(1, -1).replace(/''/g, "'").replace(/"/g, '\\"');
                             attributes += ` @default("${val}")`;
                         }
                     }
@@ -346,13 +402,20 @@ async function pull() {
     }
     // Views are pulled after the tables, for the same reason push creates them
     // after the tables: they may read a table this schema declares.
-    const views = await (await getDb()).$queryRawUnsafe(`
-    SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
-    FROM sys.views v
-    JOIN sys.schemas s ON v.schema_id = s.schema_id
-    WHERE v.is_ms_shipped = 0
-    ORDER BY s.name, v.name
-  `);
+    const views = isSqlite
+        ? (await db.$queryRawUnsafe(`
+        SELECT name AS viewName, sql AS definition
+        FROM sqlite_master
+        WHERE type = 'view'
+        ORDER BY name
+      `)).map((row) => ({ schemaName: "", viewName: row.viewName, definition: row.definition }))
+        : await db.$queryRawUnsafe(`
+        SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
+        FROM sys.views v
+        JOIN sys.schemas s ON v.schema_id = s.schema_id
+        WHERE v.is_ms_shipped = 0
+        ORDER BY s.name, v.name
+      `);
     const generatedViews = {};
     for (const view of views) {
         const { viewName, schemaName, definition } = view;
@@ -364,20 +427,29 @@ async function pull() {
             ?? (existingViewNames[legacy] ? legacy : (0, pull_schema_1.blockNameForObject)(viewName));
         const targetFile = viewToFileMap[modelName] ?? viewToFileMap[key] ?? viewToFileMap[viewName] ?? defaultFile;
         console.log(`Introspecting view [${key}]...`);
-        const columns = await db.$queryRawUnsafe(`
-      SELECT
-          c.name AS columnName,
-          ty.name AS dataType,
-          c.max_length AS maxLength,
-          c.precision AS precision,
-          c.scale AS scale,
-          c.is_nullable AS isNullable${vectorColumnSelect}
-      FROM sys.columns c
-      JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-      WHERE c.object_id = OBJECT_ID(@p_0)
-      ORDER BY c.column_id
-    `, key);
-        const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition });
+        const columns = isSqlite
+            ? (await db.$queryRawUnsafe(`PRAGMA table_info(${sqliteDialect.quoteTable(viewName)})`)).map((row) => ({
+                columnName: row.name,
+                dataType: (row.type ?? "").trim() || "TEXT",
+                maxLength: 0,
+                precision: 0,
+                scale: 0,
+                isNullable: row.notnull === 0,
+            }))
+            : await db.$queryRawUnsafe(`
+          SELECT
+              c.name AS columnName,
+              ty.name AS dataType,
+              c.max_length AS maxLength,
+              c.precision AS precision,
+              c.scale AS scale,
+              c.is_nullable AS isNullable${vectorColumnSelect}
+          FROM sys.columns c
+          JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+          WHERE c.object_id = OBJECT_ID(@p_0)
+          ORDER BY c.column_id
+        `, key);
+        const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition, provider });
         if (block === null) {
             // Without a definition there is nothing to put in `@@sql`, and a view block
             // without one is rejected by push and migrate. Keep the database object and
@@ -430,6 +502,10 @@ async function pull() {
         console.warn(`   Run 'npm --prefix an5Agent run rag:index' manually to build vector store.`);
     }
     console.log("✅ Database schema pulling completed successfully.");
+    if (_adapter) {
+        await _adapter.$disconnect();
+        _adapter = null;
+    }
     process.exit(0);
 }
 pull().catch((err) => {

@@ -7,6 +7,7 @@
  * they can be tested without a database.
  */
 import { viewSqlBody } from './dialect';
+import { PROVIDER_FIELD_TYPES, Provider } from './field-types';
 
 /** One column as `sys.columns`/`sys.types` describe it. */
 export interface PulledColumn {
@@ -50,6 +51,36 @@ export function sqlServerTypeForColumn(col: PulledColumn): string {
   }
 
   return sqlType;
+}
+
+/**
+ * The schema type of an introspected SQLite column.
+ *
+ * Preserves declared types that `PROVIDER_FIELD_TYPES.sqlite` accepts (including
+ * parameterized forms like `VARCHAR(255)`), and falls back through SQLite's
+ * type-affinity rules for untyped view expressions or driver-specific spellings.
+ */
+export function sqliteTypeForColumn(col: Pick<PulledColumn, 'dataType'>): string {
+  const normalized = (col.dataType || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\(\s*/g, '(')
+    .replace(/\s*\)/g, ')')
+    .replace(/\s*,\s*/g, ',');
+  if (!normalized) return 'TEXT';
+
+  const base = normalized.replace(/\(.*\)$/, '').trim();
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_FIELD_TYPES.sqlite, base)) {
+    return normalized;
+  }
+  if (base.includes('INT')) return 'INTEGER';
+  if (base.includes('CHAR') || base.includes('CLOB') || base.includes('TEXT') || base.includes('STR')) return 'TEXT';
+  if (base.includes('BLOB') || base.includes('BIN') || base.includes('BYTE')) return 'BLOB';
+  if (base.includes('REAL') || base.includes('FLOA') || base.includes('DOUB')) return 'REAL';
+  if (base.includes('BOOL')) return 'BOOLEAN';
+  if (base.includes('DATE') || base.includes('TIME')) return 'DATETIME';
+  return 'NUMERIC';
 }
 
 /**
@@ -115,13 +146,15 @@ export function buildViewBlock(input: {
   schemaName: string;
   columns: readonly PulledColumn[];
   definition: string | null | undefined;
+  provider?: Provider;
 }): string | null {
   const body = viewSqlBody(input.definition);
   if (!body) return null;
 
   const lines = [`view ${input.modelName} {`];
   for (const col of input.columns) {
-    lines.push(`  ${col.columnName} ${sqlServerTypeForColumn(col)}${col.isNullable ? '?' : ''}`);
+    const colType = input.provider === 'sqlite' ? sqliteTypeForColumn(col) : sqlServerTypeForColumn(col);
+    lines.push(`  ${col.columnName} ${colType}${col.isNullable ? '?' : ''}`);
   }
 
   if (input.viewName !== input.modelName.toLowerCase() + 's') {

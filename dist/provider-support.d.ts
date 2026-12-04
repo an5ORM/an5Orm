@@ -16,6 +16,10 @@ import { Provider } from './generator/src/field-types';
  */
 export declare const SQL_SERVER_ONLY_COMMANDS: Record<string, string>;
 /**
+ * Why `db:pull` cannot run against this provider, or null when it can.
+ */
+export declare function pullProviderError(provider: Provider, command?: string): string | null;
+/**
  * Why a command cannot run against this provider, or null when it can.
  *
  * Returns the message instead of printing it and exiting, so this stays a plain

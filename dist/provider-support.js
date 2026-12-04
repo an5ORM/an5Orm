@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SQL_SERVER_ONLY_COMMANDS = void 0;
+exports.pullProviderError = pullProviderError;
 exports.sqlServerOnlyError = sqlServerOnlyError;
 exports.migrationProviderError = migrationProviderError;
 const field_types_1 = require("./generator/src/field-types");
@@ -20,9 +21,19 @@ const field_types_1 = require("./generator/src/field-types");
  * stay within, whoever runs the commands.
  */
 exports.SQL_SERVER_ONLY_COMMANDS = {
-    'db:pull': 'read the catalog and write schema files',
     'db:cleanup': 'drop tables and foreign keys that are no longer in the schema',
 };
+/**
+ * Why `db:pull` cannot run against this provider, or null when it can.
+ */
+function pullProviderError(provider, command = 'db:pull') {
+    if (provider === 'mssql' || provider === 'sqlite')
+        return null;
+    return (`❌ ${command} currently supports SQL Server and SQLite, but the connection string selects ` +
+        `${field_types_1.PROVIDER_LABELS[provider]}.\n` +
+        `   ${command} reads database catalog metadata to write schema files, and ` +
+        `${field_types_1.PROVIDER_LABELS[provider]} catalog introspection is not supported yet.`);
+}
 /**
  * Why a command cannot run against this provider, or null when it can.
  *
