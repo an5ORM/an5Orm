@@ -25,8 +25,8 @@ const suggest_1 = require("./suggest");
 exports.PROVIDERS = ['mssql', 'postgres', 'mysql', 'sqlite', 'googlesheets'];
 /**
  * SQL Server is the default provider and the fallback when there is no connection
- * string. `db:migrate` also supports PostgreSQL; `db:pull` and `db:cleanup`
- * remain SQL Server-only.
+ * string. `db:migrate` and `db:pull` support SQL Server, PostgreSQL, and SQLite;
+ * `db:cleanup` remains SQL Server-only.
  */
 exports.DEFAULT_PROVIDER = 'mssql';
 /** Display name, used in error messages. */

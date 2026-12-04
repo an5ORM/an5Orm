@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 ### Added
-- **`db:pull` for SQLite** — introspect SQLite tables, indexes, defaults and views into `.an5` files alongside SQL Server. Declared column types are kept when `PROVIDER_FIELD_TYPES.sqlite` accepts them and otherwise mapped through SQLite's type-affinity rules (`INT` → `INTEGER`, `CHAR`/`CLOB`/`TEXT` → `TEXT`, `BLOB` → `BLOB`, and so on), so untyped view expressions still produce a usable schema. Providers other than SQL Server and SQLite are refused by `pullProviderError()`, which names the provider and why `db:pull` cannot introspect it.
+- **`db:pull` for PostgreSQL** — introspect PostgreSQL tables, columns, primary keys, identity/sequence columns (`GENERATED ... AS IDENTITY` and `SERIAL`), unique constraints, indexes, defaults (including `gen_random_uuid()`, `now()`, and cast expressions like `'open'::character varying`), `pgvector`/`PostGIS` extension types (`VECTOR(n)`, `GEOMETRY`, `GEOGRAPHY`), non-default schemas (`@@schema(...)`), and views into `.an5` files. Constraint and index names differing from AN5 defaults are preserved via `map:` on named-constraint providers (`mssql`, `postgres`) so `db:migrate diff` reports pulled schemas in sync.
+- **`db:pull` for SQLite** — introspect SQLite tables, indexes, defaults and views into `.an5` files alongside SQL Server. Declared column types are kept when `PROVIDER_FIELD_TYPES.sqlite` accepts them and otherwise mapped through SQLite's type-affinity rules (`INT` → `INTEGER`, `CHAR`/`CLOB`/`TEXT` → `TEXT`, `BLOB` → `BLOB`, and so on), so untyped view expressions still produce a usable schema. Providers other than SQL Server, PostgreSQL, and SQLite are refused by `pullProviderError()`, which names the provider and why `db:pull` cannot introspect it.
 
 ## [1.5.0] - 2026-11-28
 

@@ -2,6 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.sqlServerTypeForColumn = sqlServerTypeForColumn;
 exports.sqliteTypeForColumn = sqliteTypeForColumn;
+exports.postgresTypeForColumn = postgresTypeForColumn;
+exports.columnTypeForProvider = columnTypeForProvider;
+exports.isPostgresSequenceDefault = isPostgresSequenceDefault;
+exports.stripPostgresTypeCast = stripPostgresTypeCast;
+exports.defaultAttributeForColumn = defaultAttributeForColumn;
 exports.blockRange = blockRange;
 exports.qualifiedBlockKey = qualifiedBlockKey;
 exports.blockNameForObject = blockNameForObject;
@@ -9,10 +14,11 @@ exports.buildViewBlock = buildViewBlock;
 /**
  * Pure helpers for `db:pull`.
  *
- * Reading the SQL Server and SQLite catalogs and writing schema files lives in
- * `pull.ts`, which starts a connection as soon as it is imported. The decisions it
- * makes about the text — which block to replace, how a view becomes a `view`
- * block — are here so they can be tested without a database.
+ * Reading the SQL Server, PostgreSQL, and SQLite catalogs and writing schema files
+ * lives in `pull.ts`, which starts a connection as soon as it is imported. The
+ * decisions it makes about the text — which block to replace, how a column maps to
+ * a provider field type, how a view becomes a `view` block — are here so they can
+ * be tested without a database.
  */
 const dialect_1 = require("./dialect");
 const field_types_1 = require("./field-types");
@@ -84,6 +90,245 @@ function sqliteTypeForColumn(col) {
         return 'DATETIME';
     return 'NUMERIC';
 }
+const POSTGRES_TYPE_ALIASES = {
+    integer: 'INTEGER',
+    int: 'INTEGER',
+    int4: 'INTEGER',
+    bigint: 'BIGINT',
+    int8: 'BIGINT',
+    smallint: 'SMALLINT',
+    int2: 'SMALLINT',
+    smallserial: 'SMALLSERIAL',
+    serial: 'SERIAL',
+    bigserial: 'BIGSERIAL',
+    real: 'REAL',
+    float4: 'REAL',
+    'double precision': 'DOUBLE PRECISION',
+    float8: 'DOUBLE PRECISION',
+    boolean: 'BOOLEAN',
+    bool: 'BOOLEAN',
+    text: 'TEXT',
+    uuid: 'UUID',
+    json: 'JSON',
+    jsonb: 'JSONB',
+    bytea: 'BYTEA',
+    date: 'DATE',
+    interval: 'INTERVAL',
+    inet: 'INET',
+    cidr: 'CIDR',
+    money: 'MONEY',
+    xml: 'XML',
+};
+/**
+ * The schema type of an introspected PostgreSQL column.
+ *
+ * Maps `information_schema.columns` / `pg_catalog.format_type` descriptors to
+ * `PROVIDER_FIELD_TYPES.postgres` names so pulled schemas validate cleanly and
+ * match `db:migrate diff` (`NUMERIC(p,s)`, `VARCHAR(n)`, `TIMESTAMPTZ`, `VECTOR(n)`).
+ */
+function postgresTypeForColumn(col) {
+    const dt = (col.dataType || '').trim().toLowerCase();
+    const udt = (col.udtName || '').trim().toLowerCase();
+    const formatted = (col.formattedType || '').trim();
+    if (dt === 'user-defined' || udt === 'vector' || udt === 'geometry' || udt === 'geography') {
+        const normalizedFormatted = formatted
+            .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*\.)+/, '')
+            .toUpperCase()
+            .replace(/\s+/g, ' ')
+            .replace(/\(\s*/g, '(')
+            .replace(/\s*\)/g, ')')
+            .replace(/\s*,\s*/g, ',');
+        const formattedBase = normalizedFormatted.replace(/\(.*\)$/, '').trim();
+        if (formattedBase && Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.postgres, formattedBase)) {
+            return normalizedFormatted;
+        }
+        const udtUpper = udt.toUpperCase();
+        if (udtUpper && Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.postgres, udtUpper)) {
+            return udtUpper;
+        }
+    }
+    if (dt === 'character varying' || dt === 'varchar') {
+        return col.maxLength != null && col.maxLength > 0 ? `VARCHAR(${col.maxLength})` : 'VARCHAR';
+    }
+    if (dt === 'character' || dt === 'char' || dt === 'bpchar') {
+        return col.maxLength != null && col.maxLength > 0 ? `CHAR(${col.maxLength})` : 'CHAR';
+    }
+    if (dt === 'timestamp with time zone' || dt === 'timestamptz') {
+        return col.datetimePrecision != null && col.datetimePrecision !== 6
+            ? `TIMESTAMPTZ(${col.datetimePrecision})`
+            : 'TIMESTAMPTZ';
+    }
+    if (dt === 'timestamp without time zone' || dt === 'timestamp') {
+        return col.datetimePrecision != null && col.datetimePrecision !== 6
+            ? `TIMESTAMP(${col.datetimePrecision})`
+            : 'TIMESTAMP';
+    }
+    if (dt === 'time with time zone' || dt === 'timetz') {
+        return col.datetimePrecision != null && col.datetimePrecision !== 6
+            ? `TIMETZ(${col.datetimePrecision})`
+            : 'TIMETZ';
+    }
+    if (dt === 'time without time zone' || dt === 'time') {
+        return col.datetimePrecision != null && col.datetimePrecision !== 6
+            ? `TIME(${col.datetimePrecision})`
+            : 'TIME';
+    }
+    if (dt === 'numeric' || dt === 'decimal') {
+        const prefix = dt === 'decimal' ? 'DECIMAL' : 'NUMERIC';
+        return col.precision != null && col.precision > 0 && col.scale != null
+            ? `${prefix}(${col.precision},${col.scale})`
+            : prefix;
+    }
+    if (POSTGRES_TYPE_ALIASES[dt])
+        return POSTGRES_TYPE_ALIASES[dt];
+    if (POSTGRES_TYPE_ALIASES[udt])
+        return POSTGRES_TYPE_ALIASES[udt];
+    const dtUpper = dt.toUpperCase();
+    if (dtUpper && Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.postgres, dtUpper)) {
+        return dtUpper;
+    }
+    const udtUpper = udt.toUpperCase();
+    if (udtUpper && Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.postgres, udtUpper)) {
+        return udtUpper;
+    }
+    return 'TEXT';
+}
+/** Maps a pulled column descriptor to the schema type for the given provider. */
+function columnTypeForProvider(col, provider = 'mssql') {
+    if (provider === 'sqlite')
+        return sqliteTypeForColumn(col);
+    if (provider === 'postgres')
+        return postgresTypeForColumn(col);
+    return sqlServerTypeForColumn(col);
+}
+const POSTGRES_SEQUENCE_TYPES = new Set([
+    'integer',
+    'int',
+    'int4',
+    'bigint',
+    'int8',
+    'smallint',
+    'int2',
+    'serial',
+    'bigserial',
+    'smallserial',
+]);
+/** True when a PostgreSQL default is a `nextval(...)` sequence for an integer column (`SERIAL`). */
+function isPostgresSequenceDefault(defaultValue, dataType) {
+    if (!defaultValue)
+        return false;
+    const baseDt = dataType.toLowerCase().replace(/\(.*\)$/, '').trim();
+    return POSTGRES_SEQUENCE_TYPES.has(baseDt) && /^nextval\s*\(/i.test(defaultValue.trim());
+}
+function hasClosedSingleQuotes(text) {
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === "'") {
+            if (inQuotes && text[i + 1] === "'") {
+                i++;
+            }
+            else {
+                inQuotes = !inQuotes;
+            }
+        }
+    }
+    return !inQuotes;
+}
+/** Strips outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
+function stripPostgresTypeCast(raw) {
+    let current = raw.trim();
+    for (let i = 0; i < 4; i++) {
+        const unwrapped = current.replace(/^\(+(.*?)\)+$/, '$1').trim();
+        if (unwrapped !== current) {
+            current = unwrapped;
+            continue;
+        }
+        const castMatch = current.match(/^(.*)::[A-Za-z_][A-Za-z0-9_ ]*(?:\([^)]*\))?(?:\[\])?$/);
+        if (!castMatch)
+            break;
+        const prefix = castMatch[1].trim();
+        if (!hasClosedSingleQuotes(prefix))
+            break;
+        current = prefix;
+    }
+    return current.replace(/^\(+(.*?)\)+$/, '$1').trim();
+}
+const NUMERIC_DEFAULT_TYPES = new Set([
+    'int',
+    'integer',
+    'int2',
+    'int4',
+    'int8',
+    'float',
+    'real',
+    'double',
+    'double precision',
+    'bigint',
+    'smallint',
+    'tinyint',
+    'decimal',
+    'numeric',
+    'smallserial',
+    'serial',
+    'bigserial',
+]);
+const STRING_DEFAULT_TYPES = new Set([
+    'nvarchar',
+    'varchar',
+    'character varying',
+    'text',
+    'char',
+    'character',
+    'nchar',
+    'bpchar',
+]);
+/** Formats the `@default(...)` attribute for an introspected column. */
+function defaultAttributeForColumn(input) {
+    const provider = input.provider ?? 'mssql';
+    if (input.isIdentity || (provider === 'postgres' && isPostgresSequenceDefault(input.defaultValue, input.dataType))) {
+        return { isAutoIncrement: true, attribute: '@default(autoincrement())' };
+    }
+    if (!input.defaultValue) {
+        return { isAutoIncrement: false, attribute: '' };
+    }
+    const lowerDefault = String(input.defaultValue).toLowerCase();
+    if (lowerDefault.includes('newid()') ||
+        lowerDefault.includes('gen_random_uuid()') ||
+        lowerDefault.includes('uuid_generate_v4()')) {
+        return { isAutoIncrement: false, attribute: '@default(uuid())' };
+    }
+    if (lowerDefault.includes('getdate()') ||
+        lowerDefault.includes('sysdatetime()') ||
+        lowerDefault.includes('current_timestamp') ||
+        lowerDefault.includes('strftime(') ||
+        /(?:^|\W)now\s*\(\)/.test(lowerDefault)) {
+        return { isAutoIncrement: false, attribute: '@default(now())' };
+    }
+    const cleaned = provider === 'postgres'
+        ? stripPostgresTypeCast(String(input.defaultValue))
+        : String(input.defaultValue).trim().replace(/^\(+(.*?)\)+$/, '$1').trim();
+    const baseDt = input.dataType.toLowerCase().replace(/\(.*\)$/, '').trim();
+    if (baseDt === 'bit' || baseDt === 'boolean' || baseDt === 'bool') {
+        if (cleaned === '1' || cleaned.toLowerCase() === 'true') {
+            return { isAutoIncrement: false, attribute: '@default(true)' };
+        }
+        if (cleaned === '0' || cleaned.toLowerCase() === 'false') {
+            return { isAutoIncrement: false, attribute: '@default(false)' };
+        }
+    }
+    else if (NUMERIC_DEFAULT_TYPES.has(baseDt)) {
+        if (cleaned !== '' && !isNaN(Number(cleaned))) {
+            return { isAutoIncrement: false, attribute: `@default(${cleaned})` };
+        }
+    }
+    else if (STRING_DEFAULT_TYPES.has(baseDt)) {
+        if (cleaned.startsWith("'") && cleaned.endsWith("'")) {
+            const val = cleaned.slice(1, -1).replace(/''/g, "'").replace(/"/g, '\\"');
+            return { isAutoIncrement: false, attribute: `@default("${val}")` };
+        }
+    }
+    return { isAutoIncrement: false, attribute: '' };
+}
 /**
  * Where `keyword Name { ... }` starts and ends in a schema file.
  *
@@ -104,8 +349,10 @@ function blockRange(text, keyword, name) {
     return { start, end: bodyStart + close.index + close[0].length };
 }
 /** The additional key a schema block is known by, e.g. `reporting.active_users`. */
-function qualifiedBlockKey(name, schemaName) {
-    return !schemaName || schemaName.toLowerCase() === 'dbo' ? name : `${schemaName}.${name}`;
+function qualifiedBlockKey(name, schemaName, defaultSchema = 'dbo') {
+    return !schemaName || (defaultSchema && schemaName.toLowerCase() === defaultSchema.toLowerCase())
+        ? name
+        : `${schemaName}.${name}`;
 }
 /**
  * A likely block name for an introspected object.
@@ -145,15 +392,17 @@ function buildViewBlock(input) {
     const body = (0, dialect_1.viewSqlBody)(input.definition);
     if (!body)
         return null;
+    const provider = input.provider ?? 'mssql';
+    const defaultSchema = input.defaultSchema ?? (provider === 'postgres' ? 'public' : provider === 'mssql' ? 'dbo' : '');
     const lines = [`view ${input.modelName} {`];
     for (const col of input.columns) {
-        const colType = input.provider === 'sqlite' ? sqliteTypeForColumn(col) : sqlServerTypeForColumn(col);
+        const colType = columnTypeForProvider(col, provider);
         lines.push(`  ${col.columnName} ${colType}${col.isNullable ? '?' : ''}`);
     }
     if (input.viewName !== input.modelName.toLowerCase() + 's') {
         lines.push('', `  @@map("${input.viewName}")`);
     }
-    if (input.schemaName && input.schemaName.toLowerCase() !== 'dbo') {
+    if (input.schemaName && (!defaultSchema || input.schemaName.toLowerCase() !== defaultSchema.toLowerCase())) {
         lines.push(`  @@schema("${input.schemaName}")`);
     }
     lines.push('', '  @@sql("""');

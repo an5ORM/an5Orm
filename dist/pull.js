@@ -50,10 +50,17 @@ async function pull() {
     console.log("🔍 Pulling schema from database...");
     const db = await getDb();
     const isSqlite = provider === "sqlite";
+    const isPostgres = provider === "postgres";
+    const dialect = (0, dialect_1.dialectFor)(provider);
     const sqliteDialect = (0, dialect_1.dialectFor)("sqlite");
+    let defaultSchema = provider === "mssql" ? "dbo" : "";
+    if (isPostgres) {
+        const pgSchemaRows = await db.$queryRawUnsafe("SELECT current_schema() AS name");
+        defaultSchema = pgSchemaRows[0]?.name || "public";
+    }
     // Safely detect if the SQL Server catalog supports native VECTOR metadata columns
     let hasVectorCatalog = false;
-    if (!isSqlite) {
+    if (!isSqlite && !isPostgres) {
         try {
             const vecCheck = await db.$queryRawUnsafe(`SELECT COL_LENGTH('sys.columns', 'vector_dimensions') AS hasVec`);
             hasVectorCatalog = !!(vecCheck?.[0]?.hasVec);
@@ -74,13 +81,25 @@ async function pull() {
           AND name <> '_an5_migrations'
         ORDER BY name
       `)).map((row) => ({ schemaName: "", tableName: row.tableName, tableSql: row.tableSql }))
-        : await db.$queryRawUnsafe(`
-        SELECT s.name AS schemaName, t.name AS tableName
-        FROM sys.tables t
-        JOIN sys.schemas s ON t.schema_id = s.schema_id
-        WHERE t.is_ms_shipped = 0
-        ORDER BY t.name
-      `);
+        : isPostgres
+            ? await db.$queryRawUnsafe(`
+          SELECT
+            t.schemaname AS "schemaName",
+            t.tablename AS "tableName"
+          FROM pg_tables t
+          WHERE t.schemaname NOT IN ('pg_catalog', 'information_schema')
+            AND t.schemaname NOT LIKE 'pg_toast%'
+            AND t.schemaname NOT LIKE 'pg_temp_%'
+            AND t.tablename <> '_an5_migrations'
+          ORDER BY (t.schemaname = current_schema()) DESC, t.schemaname, t.tablename
+        `)
+            : await db.$queryRawUnsafe(`
+          SELECT s.name AS schemaName, t.name AS tableName
+          FROM sys.tables t
+          JOIN sys.schemas s ON t.schema_id = s.schema_id
+          WHERE t.is_ms_shipped = 0
+          ORDER BY t.name
+        `);
     // Load existing schema files
     const fileContents = {};
     const modelToFileMap = {}; // modelName -> fileName
@@ -125,8 +144,8 @@ async function pull() {
                 for (const key of new Set([
                     blockName,
                     objectName,
-                    (0, pull_schema_1.qualifiedBlockKey)(blockName, schemaMatch?.[1]),
-                    (0, pull_schema_1.qualifiedBlockKey)(objectName, schemaMatch?.[1]),
+                    (0, pull_schema_1.qualifiedBlockKey)(blockName, schemaMatch?.[1], defaultSchema),
+                    (0, pull_schema_1.qualifiedBlockKey)(objectName, schemaMatch?.[1], defaultSchema),
                 ])) {
                     viewToFileMap[key] = file;
                     existingViewNames[key] = blockName;
@@ -146,7 +165,8 @@ async function pull() {
     const generatedModels = {};
     for (const table of tables) {
         const { tableName, schemaName, tableSql } = table;
-        console.log(`Introspecting table [${tableName}]...`);
+        const tableKey = (0, pull_schema_1.qualifiedBlockKey)(tableName, schemaName, defaultSchema);
+        console.log(`Introspecting table [${tableKey}]...`);
         // Get columns
         const columns = isSqlite
             ? (await db.$queryRawUnsafe(`PRAGMA table_info(${sqliteDialect.quoteTable(tableName)})`)).map((row) => {
@@ -166,29 +186,58 @@ async function pull() {
                     defaultValue: row.dflt_value,
                 };
             })
-            : await db.$queryRawUnsafe(`
-          SELECT
-              c.name AS columnName,
-              ty.name AS dataType,
-              c.max_length AS maxLength,
-              c.precision AS precision,
-              c.scale AS scale,
-              c.is_nullable AS isNullable,
-              c.is_identity AS isIdentity,
-              pk.is_primary_key AS isPrimaryKey,
-              d.definition AS defaultValue${vectorColumnSelect}
-          FROM sys.columns c
-          JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-          LEFT JOIN (
-              SELECT ic.object_id, ic.column_id, i.is_primary_key
-              FROM sys.index_columns ic
-              JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-              WHERE i.is_primary_key = 1
-          ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
-          LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
-          WHERE c.object_id = OBJECT_ID(@p_0)
-          ORDER BY c.column_id
-        `, tableName);
+            : isPostgres
+                ? await db.$queryRawUnsafe(`
+            SELECT
+              c.column_name AS "columnName",
+              c.data_type AS "dataType",
+              c.udt_name AS "udtName",
+              pg_catalog.format_type(a.atttypid, a.atttypmod) AS "formattedType",
+              c.character_maximum_length AS "maxLength",
+              c.numeric_precision AS "precision",
+              c.numeric_scale AS "scale",
+              c.datetime_precision AS "datetimePrecision",
+              (c.is_nullable = 'YES') AS "isNullable",
+              EXISTS (
+                SELECT 1
+                FROM pg_index pi
+                WHERE pi.indrelid = t.oid
+                  AND pi.indisprimary
+                  AND a.attnum = ANY(pi.indkey)
+              ) AS "isPrimaryKey",
+              (a.attidentity <> '') AS "isIdentity",
+              pg_get_expr(d.adbin, d.adrelid) AS "defaultValue"
+            FROM information_schema.columns c
+            JOIN pg_namespace n ON n.nspname = c.table_schema
+            JOIN pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name
+            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
+            WHERE c.table_schema = @p_0 AND c.table_name = @p_1
+            ORDER BY c.ordinal_position
+          `, schemaName, tableName)
+                : await db.$queryRawUnsafe(`
+            SELECT
+                c.name AS columnName,
+                ty.name AS dataType,
+                c.max_length AS maxLength,
+                c.precision AS precision,
+                c.scale AS scale,
+                c.is_nullable AS isNullable,
+                c.is_identity AS isIdentity,
+                pk.is_primary_key AS isPrimaryKey,
+                d.definition AS defaultValue${vectorColumnSelect}
+            FROM sys.columns c
+            JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+            LEFT JOIN (
+                SELECT ic.object_id, ic.column_id, i.is_primary_key
+                FROM sys.index_columns ic
+                JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                WHERE i.is_primary_key = 1
+            ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
+            LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
+            WHERE c.object_id = OBJECT_ID(@p_0)
+            ORDER BY c.column_id
+          `, tableName);
         // Get indexes
         const indexGroups = {};
         if (isSqlite) {
@@ -208,6 +257,39 @@ async function pull() {
                         columns: cols,
                     };
                 }
+            }
+        }
+        else if (isPostgres) {
+            const indexes = await db.$queryRawUnsafe(`
+        SELECT
+          COALESCE(con.conname, idx.relname) AS "indexName",
+          pi.indisunique AS "isUnique",
+          pi.indisprimary AS "isPrimaryKey",
+          a.attname AS "columnName",
+          k.ord AS "keyOrdinal"
+        FROM pg_class tbl
+        JOIN pg_namespace n ON n.oid = tbl.relnamespace
+        JOIN pg_index pi ON pi.indrelid = tbl.oid
+        JOIN pg_class idx ON idx.oid = pi.indexrelid
+        LEFT JOIN pg_constraint con ON con.conindid = idx.oid AND con.contype = 'u'
+        JOIN LATERAL unnest(pi.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+          ON k.ord <= CASE WHEN pi.indnkeyatts > 0 THEN pi.indnkeyatts ELSE array_length(pi.indkey::int2[], 1) END
+        JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = k.attnum
+        WHERE n.nspname = @p_0
+          AND tbl.relname = @p_1
+          AND pi.indisvalid
+          AND k.attnum > 0
+        ORDER BY COALESCE(con.conname, idx.relname), k.ord
+      `, schemaName, tableName);
+            for (const idx of indexes) {
+                if (!indexGroups[idx.indexName]) {
+                    indexGroups[idx.indexName] = {
+                        isUnique: idx.isUnique === 1 || idx.isUnique === true,
+                        isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
+                        columns: [],
+                    };
+                }
+                indexGroups[idx.indexName].columns.push(idx.columnName);
             }
         }
         else {
@@ -235,7 +317,7 @@ async function pull() {
                 indexGroups[idx.indexName].columns.push(idx.columnName);
             }
         }
-        const uniqueColumns = new Set();
+        const uniqueColumns = new Map();
         const compoundUniques = [];
         const modelIndexes = [];
         for (const [name, info] of Object.entries(indexGroups)) {
@@ -243,16 +325,19 @@ async function pull() {
                 continue;
             if (info.isUnique) {
                 if (info.columns.length === 1) {
-                    uniqueColumns.add(info.columns[0]);
+                    uniqueColumns.set(info.columns[0], name);
                 }
                 else {
-                    compoundUniques.push(info.columns);
+                    compoundUniques.push({ name, columns: info.columns });
                 }
             }
             else {
-                modelIndexes.push(info.columns);
+                modelIndexes.push({ name, columns: info.columns });
             }
         }
+        const expectedSchema = schemaName && (!defaultSchema || schemaName.toLowerCase() !== defaultSchema.toLowerCase())
+            ? schemaName.toLowerCase()
+            : "";
         let modelName = "";
         for (const [mName, file] of Object.entries(modelToFileMap)) {
             const text = fileContents[file];
@@ -261,7 +346,11 @@ async function pull() {
             while ((m = modelRegex.exec(text)) !== null) {
                 const block = m[0];
                 const mapMatch = block.match(/@@map\("(.+)"\)/);
-                if (mapMatch && mapMatch[1] === tableName) {
+                const blockTable = mapMatch ? mapMatch[1] : mName.toLowerCase() + "s";
+                const schemaMatch = block.match(/@@schema\("(.*)"\)/);
+                const blockSchema = (schemaMatch?.[1] ?? "").trim().toLowerCase();
+                const normalizedBlockSchema = defaultSchema && blockSchema === defaultSchema.toLowerCase() ? "" : blockSchema;
+                if (blockTable === tableName && normalizedBlockSchema === expectedSchema) {
                     modelName = mName;
                     break;
                 }
@@ -274,7 +363,10 @@ async function pull() {
             // has a block named `Order_item`; keep matching it rather than adding a
             // second block for the same table.
             const legacy = legacyBlockName(tableName);
-            modelName = modelToFileMap[legacy] ? legacy : (0, pull_schema_1.blockNameForObject)(tableName);
+            modelName = modelToFileMap[legacy] && !expectedSchema ? legacy : (0, pull_schema_1.blockNameForObject)(tableName);
+            if (generatedModels[modelName] && expectedSchema) {
+                modelName = (0, pull_schema_1.blockNameForObject)(`${schemaName}_${tableName}`);
+            }
         }
         // Parse existing model fields from file for merging
         const existingFields = {};
@@ -306,50 +398,32 @@ async function pull() {
             }
         }
         let modelStr = `model ${modelName} {\n`;
+        const safeTable = tableKey.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+        const safeIdent = (raw) => raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
         for (const col of columns) {
             const { columnName, dataType, isNullable, isPrimaryKey, isIdentity, defaultValue } = col;
-            const sqlType = isSqlite ? (0, pull_schema_1.sqliteTypeForColumn)(col) : (0, pull_schema_1.sqlServerTypeForColumn)(col);
-            const dt = dataType.toLowerCase();
+            const sqlType = (0, pull_schema_1.columnTypeForProvider)(col, provider);
+            const { isAutoIncrement, attribute: defaultAttr } = (0, pull_schema_1.defaultAttributeForColumn)({
+                defaultValue,
+                dataType,
+                isIdentity: Boolean(isIdentity),
+                provider,
+            });
             const optional = isNullable ? "?" : "";
             let attributes = "";
             if (isPrimaryKey)
                 attributes += " @id";
-            if (isIdentity)
+            if (isAutoIncrement)
                 attributes += " @default(autoincrement())";
-            if (uniqueColumns.has(columnName) && !isPrimaryKey)
-                attributes += " @unique";
-            if (defaultValue) {
-                const lowerDefault = String(defaultValue).toLowerCase();
-                if (lowerDefault.includes("newid()")) {
-                    attributes += " @default(uuid())";
-                }
-                else if (lowerDefault.includes("getdate()") ||
-                    lowerDefault.includes("sysdatetime()") ||
-                    lowerDefault.includes("current_timestamp") ||
-                    lowerDefault.includes("strftime(")) {
-                    attributes += " @default(now())";
-                }
-                else {
-                    const cleaned = String(defaultValue).trim().replace(/^\(+(.*?)\)+$/, '$1').trim();
-                    const baseDt = dt.replace(/\(.*\)$/, "").trim();
-                    if (baseDt === "bit" || baseDt === "boolean" || baseDt === "bool") {
-                        if (cleaned === "1" || cleaned.toLowerCase() === "true")
-                            attributes += " @default(true)";
-                        else if (cleaned === "0" || cleaned.toLowerCase() === "false")
-                            attributes += " @default(false)";
-                    }
-                    else if (["int", "integer", "float", "real", "double", "bigint", "smallint", "tinyint", "decimal", "numeric"].includes(baseDt)) {
-                        if (cleaned !== "" && !isNaN(Number(cleaned)))
-                            attributes += ` @default(${cleaned})`;
-                    }
-                    else if (["nvarchar", "varchar", "text", "char", "nchar"].includes(baseDt)) {
-                        if (cleaned.startsWith("'") && cleaned.endsWith("'")) {
-                            const val = cleaned.slice(1, -1).replace(/''/g, "'").replace(/"/g, '\\"');
-                            attributes += ` @default("${val}")`;
-                        }
-                    }
-                }
+            const uniqueName = uniqueColumns.get(columnName);
+            if (uniqueName !== undefined && !isPrimaryKey) {
+                const defaultUniqueName = `UQ_${safeTable}_${safeIdent(columnName)}`;
+                attributes += dialect.supportsNamedUniqueConstraint && uniqueName.toLowerCase() !== defaultUniqueName.toLowerCase()
+                    ? ` @unique(map: "${uniqueName}")`
+                    : " @unique";
             }
+            if (!isAutoIncrement && defaultAttr)
+                attributes += ` ${defaultAttr}`;
             let fieldLine = `${columnName} ${sqlType}${optional}${attributes}`;
             // Merge decorators/attributes from existing schema
             const existing = existingFields[columnName.toLowerCase()];
@@ -375,15 +449,23 @@ async function pull() {
             }
         }
         const uniqueStrings = new Set();
-        for (const cols of compoundUniques) {
-            uniqueStrings.add(`@@unique([${cols.join(", ")}])`);
-        }
+        compoundUniques.forEach(({ name, columns: cols }, idx) => {
+            const defaultCompoundName = `UQ_${safeTable}_compound_${idx}`;
+            const mapOption = dialect.supportsNamedUniqueConstraint && name.toLowerCase() !== defaultCompoundName.toLowerCase()
+                ? `, map: "${name}"`
+                : "";
+            uniqueStrings.add(`@@unique([${cols.join(", ")}]${mapOption})`);
+        });
         for (const key of uniqueStrings) {
             modelStr += `  ${key}\n`;
         }
         const indexStrings = new Set();
-        for (const cols of modelIndexes) {
-            indexStrings.add(`@@index([${cols.join(", ")}])`);
+        for (const { name, columns: cols } of modelIndexes) {
+            const defaultIdxName = `IX_${safeTable}_${safeIdent(cols.join("_"))}`;
+            const mapOption = dialect.supportsNamedUniqueConstraint && name.toLowerCase() !== defaultIdxName.toLowerCase()
+                ? `, map: "${name}"`
+                : "";
+            indexStrings.add(`@@index([${cols.join(", ")}]${mapOption})`);
         }
         for (const key of indexStrings) {
             modelStr += `  ${key}\n`;
@@ -391,10 +473,10 @@ async function pull() {
         if (tableName !== modelName.toLowerCase() + "s") {
             modelStr += `\n  @@map("${tableName}")\n`;
         }
-        // A table outside `dbo` is only the same object when the schema travels with
-        // it; without this, pushing the pulled schema created it in the connection's
-        // default schema.
-        if (schemaName && schemaName.toLowerCase() !== "dbo") {
+        // A table outside the provider's default schema (`dbo` on SQL Server,
+        // `current_schema()` on PostgreSQL) needs `@@schema(...)` so `db:push` and
+        // `db:migrate` target the same schema.
+        if (schemaName && (!defaultSchema || schemaName.toLowerCase() !== defaultSchema.toLowerCase())) {
             modelStr += `${tableName === modelName.toLowerCase() + "s" ? "\n" : ""}  @@schema("${schemaName}")\n`;
         }
         modelStr += "}";
@@ -409,17 +491,29 @@ async function pull() {
         WHERE type = 'view'
         ORDER BY name
       `)).map((row) => ({ schemaName: "", viewName: row.viewName, definition: row.definition }))
-        : await db.$queryRawUnsafe(`
-        SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
-        FROM sys.views v
-        JOIN sys.schemas s ON v.schema_id = s.schema_id
-        WHERE v.is_ms_shipped = 0
-        ORDER BY s.name, v.name
-      `);
+        : isPostgres
+            ? await db.$queryRawUnsafe(`
+          SELECT
+            v.schemaname AS "schemaName",
+            v.viewname AS "viewName",
+            v.definition AS "definition"
+          FROM pg_views v
+          WHERE v.schemaname NOT IN ('pg_catalog', 'information_schema')
+            AND v.schemaname NOT LIKE 'pg_toast%'
+            AND v.schemaname NOT LIKE 'pg_temp_%'
+          ORDER BY (v.schemaname = current_schema()) DESC, v.schemaname, v.viewname
+        `)
+            : await db.$queryRawUnsafe(`
+          SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
+          FROM sys.views v
+          JOIN sys.schemas s ON v.schema_id = s.schema_id
+          WHERE v.is_ms_shipped = 0
+          ORDER BY s.name, v.name
+        `);
     const generatedViews = {};
     for (const view of views) {
         const { viewName, schemaName, definition } = view;
-        const key = (0, pull_schema_1.qualifiedBlockKey)(viewName, schemaName);
+        const key = (0, pull_schema_1.qualifiedBlockKey)(viewName, schemaName, defaultSchema);
         // The name a previous pull would have chosen, kept so the block is updated
         // in place instead of a duplicate appearing beside it.
         const legacy = legacyBlockName(viewName);
@@ -436,20 +530,39 @@ async function pull() {
                 scale: 0,
                 isNullable: row.notnull === 0,
             }))
-            : await db.$queryRawUnsafe(`
-          SELECT
-              c.name AS columnName,
-              ty.name AS dataType,
-              c.max_length AS maxLength,
-              c.precision AS precision,
-              c.scale AS scale,
-              c.is_nullable AS isNullable${vectorColumnSelect}
-          FROM sys.columns c
-          JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-          WHERE c.object_id = OBJECT_ID(@p_0)
-          ORDER BY c.column_id
-        `, key);
-        const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition, provider });
+            : isPostgres
+                ? await db.$queryRawUnsafe(`
+            SELECT
+              c.column_name AS "columnName",
+              c.data_type AS "dataType",
+              c.udt_name AS "udtName",
+              pg_catalog.format_type(a.atttypid, a.atttypmod) AS "formattedType",
+              c.character_maximum_length AS "maxLength",
+              c.numeric_precision AS "precision",
+              c.numeric_scale AS "scale",
+              c.datetime_precision AS "datetimePrecision",
+              (c.is_nullable = 'YES') AS "isNullable"
+            FROM information_schema.columns c
+            JOIN pg_namespace n ON n.nspname = c.table_schema
+            JOIN pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name
+            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
+            WHERE c.table_schema = @p_0 AND c.table_name = @p_1
+            ORDER BY c.ordinal_position
+          `, schemaName, viewName)
+                : await db.$queryRawUnsafe(`
+            SELECT
+                c.name AS columnName,
+                ty.name AS dataType,
+                c.max_length AS maxLength,
+                c.precision AS precision,
+                c.scale AS scale,
+                c.is_nullable AS isNullable${vectorColumnSelect}
+            FROM sys.columns c
+            JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+            WHERE c.object_id = OBJECT_ID(@p_0)
+            ORDER BY c.column_id
+          `, key);
+        const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition, provider, defaultSchema });
         if (block === null) {
             // Without a definition there is nothing to put in `@@sql`, and a view block
             // without one is rejected by push and migrate. Keep the database object and

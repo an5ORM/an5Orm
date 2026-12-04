@@ -1,5 +1,5 @@
 import { Provider } from './field-types';
-/** One column as `sys.columns`/`sys.types` describe it. */
+/** One column as catalog introspection describes it. */
 export interface PulledColumn {
     columnName: string;
     dataType: string;
@@ -7,6 +7,9 @@ export interface PulledColumn {
     precision: number;
     scale: number;
     isNullable: boolean | number;
+    datetimePrecision?: number | null;
+    udtName?: string | null;
+    formattedType?: string | null;
     vectorDimensions?: number | null;
     vectorBaseType?: string | null;
 }
@@ -26,6 +29,30 @@ export declare function sqlServerTypeForColumn(col: PulledColumn): string;
  */
 export declare function sqliteTypeForColumn(col: Pick<PulledColumn, 'dataType'>): string;
 /**
+ * The schema type of an introspected PostgreSQL column.
+ *
+ * Maps `information_schema.columns` / `pg_catalog.format_type` descriptors to
+ * `PROVIDER_FIELD_TYPES.postgres` names so pulled schemas validate cleanly and
+ * match `db:migrate diff` (`NUMERIC(p,s)`, `VARCHAR(n)`, `TIMESTAMPTZ`, `VECTOR(n)`).
+ */
+export declare function postgresTypeForColumn(col: Pick<PulledColumn, 'dataType' | 'maxLength' | 'precision' | 'scale' | 'datetimePrecision' | 'udtName' | 'formattedType'>): string;
+/** Maps a pulled column descriptor to the schema type for the given provider. */
+export declare function columnTypeForProvider(col: PulledColumn, provider?: Provider): string;
+/** True when a PostgreSQL default is a `nextval(...)` sequence for an integer column (`SERIAL`). */
+export declare function isPostgresSequenceDefault(defaultValue: string | null | undefined, dataType: string): boolean;
+/** Strips outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
+export declare function stripPostgresTypeCast(raw: string): string;
+/** Formats the `@default(...)` attribute for an introspected column. */
+export declare function defaultAttributeForColumn(input: {
+    defaultValue: string | null | undefined;
+    dataType: string;
+    isIdentity?: boolean;
+    provider?: Provider;
+}): {
+    isAutoIncrement: boolean;
+    attribute: string;
+};
+/**
  * Where `keyword Name { ... }` starts and ends in a schema file.
  *
  * The closing brace is the one on its own line, not the first `}` anywhere: a
@@ -37,7 +64,7 @@ export declare function blockRange(text: string, keyword: 'model' | 'view', name
     end: number;
 } | null;
 /** The additional key a schema block is known by, e.g. `reporting.active_users`. */
-export declare function qualifiedBlockKey(name: string, schemaName: string | undefined): string;
+export declare function qualifiedBlockKey(name: string, schemaName: string | undefined, defaultSchema?: string): string;
 /**
  * A likely block name for an introspected object.
  *
@@ -63,4 +90,5 @@ export declare function buildViewBlock(input: {
     columns: readonly PulledColumn[];
     definition: string | null | undefined;
     provider?: Provider;
+    defaultSchema?: string;
 }): string | null;

@@ -20,8 +20,8 @@ export const PROVIDERS: readonly Provider[] = ['mssql', 'postgres', 'mysql', 'sq
 
 /**
  * SQL Server is the default provider and the fallback when there is no connection
- * string. `db:migrate` also supports PostgreSQL; `db:pull` and `db:cleanup`
- * remain SQL Server-only.
+ * string. `db:migrate` and `db:pull` support SQL Server, PostgreSQL, and SQLite;
+ * `db:cleanup` remains SQL Server-only.
  */
 export const DEFAULT_PROVIDER: Provider = 'mssql';
 
