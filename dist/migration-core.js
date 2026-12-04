@@ -50,6 +50,13 @@ function advanceSqlLexicalState(line, state) {
                 state.mode = 'normal';
             continue;
         }
+        if (state.mode === 'backtick-quoted') {
+            if (current === '`' && next === '`')
+                i++;
+            else if (current === '`')
+                state.mode = 'normal';
+            continue;
+        }
         if (state.mode === 'bracketed') {
             if (current === ']' && next === ']')
                 i++;
@@ -100,6 +107,9 @@ function advanceSqlLexicalState(line, state) {
         }
         else if (current === '"') {
             state.mode = 'double-quoted';
+        }
+        else if (current === '`') {
+            state.mode = 'backtick-quoted';
         }
         else if (current === '[') {
             state.mode = 'bracketed';
@@ -177,6 +187,29 @@ function formatDbColumnSqlType(column, provider = column.provider ?? field_types
         }
         return base;
     }
+    if (provider === 'mysql') {
+        const rawColumnType = (column.columnType || '').trim().toUpperCase().replace(/\s*,\s*/g, ',');
+        const base = normalizeMysqlType(rawType);
+        if (base === 'TINYINT' && rawColumnType.startsWith('TINYINT(1)')) {
+            return 'BOOLEAN';
+        }
+        if (base === 'BIT') {
+            return rawColumnType && rawColumnType !== 'BIT(1)' ? rawColumnType : 'BIT';
+        }
+        if ((base === 'ENUM' || base === 'SET') && rawColumnType.startsWith(`${base}(`)) {
+            return rawColumnType;
+        }
+        if ((base === 'VARCHAR' || base === 'CHAR' || base === 'VARBINARY' || base === 'BINARY') && typeof column.maxLength === 'number') {
+            return `${base}(${column.maxLength})`;
+        }
+        if (base === 'DECIMAL' && typeof column.precision === 'number' && typeof column.scale === 'number') {
+            return `${base}(${column.precision},${column.scale})`;
+        }
+        if ((base === 'DATETIME' || base === 'TIMESTAMP' || base === 'TIME') && typeof column.datetimePrecision === 'number' && column.datetimePrecision > 0) {
+            return `${base}(${column.datetimePrecision})`;
+        }
+        return base;
+    }
     const base = parseSqlType(column.dataType || '');
     if ((base === 'NVARCHAR' || base === 'NCHAR') && typeof column.maxLength === 'number') {
         return `${base}(${column.maxLength < 0 ? 'MAX' : Math.floor(column.maxLength / 2)})`;
@@ -204,6 +237,25 @@ function normalizePostgresType(rawType) {
         .replace(/^SMALLSERIAL(?=\s|\(|$)/, 'SMALLINT')
         .replace(/^SERIAL(?=\s|\(|$)/, 'INTEGER')
         .replace(/^(TIME|TIMETZ|TIMESTAMP|TIMESTAMPTZ)\(6\)$/, '$1');
+}
+function normalizeMysqlType(rawType) {
+    return rawType
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, ' ')
+        .replace(/\(\s*/g, '(')
+        .replace(/\s*\)/g, ')')
+        .replace(/\s*,\s*/g, ',')
+        .replace(/^NVARCHAR(?=\(|$)/, 'VARCHAR')
+        .replace(/^NCHAR(?=\(|$)/, 'CHAR')
+        .replace(/^INTEGER(?=\(|$)/, 'INT')
+        .replace(/^(TINYINT)\(1\)$/, 'BOOLEAN')
+        .replace(/^BOOL(?:EAN)?$/, 'BOOLEAN')
+        .replace(/^BIT\(1\)$/, 'BIT')
+        .replace(/^(?:TINYINT|SMALLINT|MEDIUMINT|INT|BIGINT)\(\d+\)$/, (m) => m.replace(/\(\d+\)$/, ''))
+        .replace(/^(?:NUMERIC|FIXED)(?=\(|$)/, 'DECIMAL')
+        .replace(/^(?:DOUBLE PRECISION|REAL)$/, 'DOUBLE')
+        .replace(/^(DATETIME|TIMESTAMP|TIME)\(0\)$/, '$1');
 }
 function mapDefault(val) {
     if (val === 'uuid()')
@@ -271,7 +323,7 @@ function quoteTableName(raw, provider = field_types_1.DEFAULT_PROVIDER) {
 }
 function tableIdentityName(raw, defaultSchema) {
     const cleaned = raw
-        .replace(/"/g, '')
+        .replace(/["`]/g, '')
         .split('.')
         .map(part => part.trim().replace(/^\[|\]$/g, '').toLowerCase())
         .filter(Boolean);
@@ -351,7 +403,7 @@ function buildAlterColumnWarnings(previousSqlType, nextSqlType, previousNullable
 }
 function buildAlterColumnPreflightSql(tableName, columnName, previousSqlType, nextSqlType, previousNullable, nextNullable, provider = field_types_1.DEFAULT_PROVIDER) {
     const checks = [];
-    if (provider === 'sqlite')
+    if (provider === 'sqlite' || provider === 'mysql')
         return checks;
     const table = quoteTableName(tableName, provider);
     const col = quoteColumnName(columnName, provider);
@@ -399,7 +451,7 @@ function buildAlterColumnPreflightSql(tableName, columnName, previousSqlType, ne
 }
 function buildAddColumnPreflightSql(tableName, field, provider = field_types_1.DEFAULT_PROVIDER) {
     const checks = [];
-    if (provider === 'sqlite')
+    if (provider === 'sqlite' || provider === 'mysql')
         return checks;
     const table = quoteTableName(tableName, provider);
     const label = `${tableName}.${field.name}`;
@@ -419,7 +471,7 @@ function buildAddColumnPreflightSql(tableName, field, provider = field_types_1.D
     return checks;
 }
 function buildUniqueConstraintPreflightSql(tableName, fields, provider = field_types_1.DEFAULT_PROVIDER) {
-    if (fields.length === 0 || provider === 'sqlite')
+    if (fields.length === 0 || provider === 'sqlite' || provider === 'mysql')
         return [];
     const table = quoteTableName(tableName, provider);
     const columns = fields.map(field => quoteColumnName(field, provider));
@@ -621,6 +673,14 @@ function buildCreateTableSql(model, provider = field_types_1.DEFAULT_PROVIDER) {
         uniqueName: f.uniqueName ?? (f.isUnique && !f.isId ? fieldUniqueConstraintName(model, f) : undefined),
         defaultExpr: f.defaultValue,
     }));
+    if (provider === 'mysql') {
+        for (const f of model.fields) {
+            if (!f.isUnique || f.isId)
+                continue;
+            const constraintName = f.uniqueName ?? fieldUniqueConstraintName(model, f);
+            colDefs.push(`CONSTRAINT ${dialect.quote(constraintName)} UNIQUE (${dialect.quote(f.name)})`);
+        }
+    }
     for (let idx = 0; idx < model.compoundUniques.length; idx++) {
         const definition = model.compoundUniques[idx];
         if (definition === undefined)
@@ -754,7 +814,9 @@ function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_
                 details: 'Unique constraint not in schema',
                 sql: provider === 'sqlite'
                     ? `-- DROP INDEX ${dialect.quote(name)}`
-                    : `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`,
+                    : provider === 'mysql'
+                        ? `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP INDEX ${dialect.quote(name)}`
+                        : `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`,
             });
         }
     }
@@ -786,11 +848,13 @@ function generateColumnDiff(model, dbColumns, ops, provider = field_types_1.DEFA
         }
         const schemaType = provider === 'postgres'
             ? normalizePostgresType(f.sqlType.toUpperCase())
-            : provider === 'sqlite'
-                ? (/^VECTOR\s*(\(|$)/i.test(f.sqlType)
-                    ? 'BLOB'
-                    : f.sqlType.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s*,\s*/g, ','))
-                : f.sqlType.toUpperCase();
+            : provider === 'mysql'
+                ? normalizeMysqlType(f.sqlType)
+                : provider === 'sqlite'
+                    ? (/^VECTOR\s*(\(|$)/i.test(f.sqlType)
+                        ? 'BLOB'
+                        : f.sqlType.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s*,\s*/g, ','))
+                    : f.sqlType.toUpperCase();
         const dbType = formatDbColumnSqlType(existing, provider);
         const schemaNullable = f.isOptional;
         const dbNullable = Boolean(existing.isNullable);
@@ -804,6 +868,15 @@ function generateColumnDiff(model, dbColumns, ops, provider = field_types_1.DEFA
             const statements = [];
             if (provider === 'mssql') {
                 statements.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${f.sqlType}${schemaNullable ? ' NULL' : ' NOT NULL'}`);
+            }
+            else if (provider === 'mysql') {
+                const defaultPart = f.defaultValue === 'autoincrement()'
+                    ? ' AUTO_INCREMENT'
+                    : (() => {
+                        const clause = (0, dialect_1.defaultClause)(f.defaultValue, 'mysql');
+                        return clause ? ` ${clause}` : '';
+                    })();
+                statements.push(`ALTER TABLE ${table} MODIFY COLUMN ${column} ${f.sqlType}${schemaNullable ? ' NULL' : ' NOT NULL'}${defaultPart}`);
             }
             else if (provider === 'sqlite') {
                 statements.push(`-- SQLite does not support ALTER COLUMN; recreate ${table} to alter ${column}`);
@@ -845,7 +918,7 @@ function generateColumnDiff(model, dbColumns, ops, provider = field_types_1.DEFA
 }
 async function generateDiff(schemaModels, dbTables, introspectTable, introspectArtifacts, dbViews = [], introspectViewDefinition, provider = field_types_1.DEFAULT_PROVIDER, defaultSchema) {
     const dialect = (0, dialect_1.dialectFor)(provider);
-    const identityName = (raw) => tableIdentityName(raw, provider === 'postgres' ? defaultSchema : undefined);
+    const identityName = (raw) => tableIdentityName(raw, provider === 'postgres' || provider === 'mysql' ? defaultSchema : undefined);
     const ops = [];
     const tableModels = schemaModels.filter(model => !model.isView);
     // A view may read another view. The migration applies its operations in
@@ -879,7 +952,7 @@ async function generateDiff(schemaModels, dbTables, introspectTable, introspectA
                 // statement. Without this, buildIndexDiff saw the constraint missing from
                 // the catalog and emitted a second, identically named one, failing on apply.
                 const existingColumns = new Set(dbColumns.map(column => column.columnName.toLowerCase()));
-                const addedUniqueNames = provider === 'sqlite'
+                const addedUniqueNames = !dialect.supportsUniqueInlineOnAddColumn
                     ? []
                     : model.fields
                         .filter(field => field.isUnique && !field.isId && !existingColumns.has(field.name.toLowerCase()))
@@ -956,7 +1029,7 @@ function buildMigrationFile(timestamp, ops, provider = field_types_1.DEFAULT_PRO
         lines.push('-- migrate:preflight');
         lines.push('');
         for (const sql of preflightSql) {
-            lines.push((provider === 'postgres' || provider === 'sqlite') && !sql.trimEnd().endsWith(';') ? `${sql};` : sql);
+            lines.push((provider === 'postgres' || provider === 'mysql' || provider === 'sqlite') && !sql.trimEnd().endsWith(';') ? `${sql};` : sql);
             if (provider === 'mssql')
                 lines.push('GO');
         }
@@ -976,7 +1049,7 @@ function buildMigrationFile(timestamp, ops, provider = field_types_1.DEFAULT_PRO
             lines.push(`-- WARNING: ${warning}`);
         }
         if (op.sql) {
-            const needsSemicolon = (provider === 'postgres' || provider === 'sqlite')
+            const needsSemicolon = (provider === 'postgres' || provider === 'mysql' || provider === 'sqlite')
                 && !op.sql.trimStart().startsWith('--')
                 && !op.sql.trimEnd().endsWith(';');
             lines.push(needsSemicolon ? `${op.sql};` : op.sql);
@@ -1023,9 +1096,10 @@ function buildDownMigrationSql(ops, provider = field_types_1.DEFAULT_PROVIDER) {
         if (op.type === 'ADD_INDEX') {
             const indexName = matchCaptured(op.sql, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
             if (indexName) {
+                const unescaped = indexName.replace(/""/g, '"').replace(/``/g, '`');
                 lines.push(provider === 'postgres' || provider === 'sqlite'
-                    ? `DROP INDEX ${dialect.quote(indexName.replace(/""/g, '"'))}`
-                    : `DROP INDEX ${dialect.quote(indexName)} ON ${table}`);
+                    ? `DROP INDEX ${dialect.quote(unescaped)}`
+                    : `DROP INDEX ${dialect.quote(unescaped)} ON ${table}`);
             }
             continue;
         }
@@ -1034,6 +1108,11 @@ function buildDownMigrationSql(ops, provider = field_types_1.DEFAULT_PROVIDER) {
                 const indexName = matchCaptured(op.sql, /CREATE\s+UNIQUE\s+INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
                 if (indexName)
                     lines.push(`DROP INDEX ${dialect.quote(indexName.replace(/""/g, '"'))}`);
+            }
+            else if (provider === 'mysql') {
+                const constraintName = matchCaptured(op.sql, /ADD\s+CONSTRAINT\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
+                if (constraintName)
+                    lines.push(`ALTER TABLE ${table} DROP INDEX ${dialect.quote(constraintName.replace(/``/g, '`'))}`);
             }
             else {
                 const constraintName = matchCaptured(op.sql, /ADD\s+CONSTRAINT\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
@@ -1048,6 +1127,9 @@ function buildDownMigrationSql(ops, provider = field_types_1.DEFAULT_PROVIDER) {
                 if (provider === 'postgres') {
                     lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${op.previousSqlType}`);
                     lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${op.previousNullable ? 'DROP NOT NULL' : 'SET NOT NULL'}`);
+                }
+                else if (provider === 'mysql') {
+                    lines.push(`ALTER TABLE ${table} MODIFY COLUMN ${column} ${op.previousSqlType}${op.previousNullable ? ' NULL' : ' NOT NULL'}`);
                 }
                 else {
                     lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${op.previousSqlType}${op.previousNullable ? ' NULL' : ' NOT NULL'}`);
@@ -1194,6 +1276,18 @@ function splitSqlStatements(sql) {
             }
             continue;
         }
+        if (mode === 'backtick') {
+            current += ch;
+            if (ch === '`') {
+                if (next === '`') {
+                    current += next;
+                    i++;
+                }
+                else
+                    mode = 'normal';
+            }
+            continue;
+        }
         if (mode === 'bracket') {
             current += ch;
             if (ch === ']') {
@@ -1226,6 +1320,11 @@ function splitSqlStatements(sql) {
         if (ch === '"') {
             current += ch;
             mode = 'double';
+            continue;
+        }
+        if (ch === '`') {
+            current += ch;
+            mode = 'backtick';
             continue;
         }
         if (ch === '[') {

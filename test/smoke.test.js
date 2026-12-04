@@ -12,9 +12,10 @@ assert.ok(packageJson.scripts && packageJson.scripts['db:migrate:apply'], 'Expec
 assert.ok(packageJson.scripts && packageJson.scripts['db:migrate:rollback'], 'Expected db:migrate:rollback script');
 assert.strictEqual(
   packageJson.scripts && packageJson.scripts['test:integration:live'],
-  'node test/live-db.integration.test.js && node test/postgres-migrate.integration.test.js',
+  'node test/live-db.integration.test.js && node test/postgres-migrate.integration.test.js && node test/mysql-migrate.integration.test.js',
 );
 assert.strictEqual(packageJson.scripts && packageJson.scripts['test:integration:postgres'], 'node test/postgres-migrate.integration.test.js');
+assert.strictEqual(packageJson.scripts && packageJson.scripts['test:integration:mysql'], 'node test/mysql-migrate.integration.test.js');
 assert.ok(fs.existsSync(path.join(root, 'generator', 'src', 'index.ts')), 'Expected generator entrypoint');
 
 if (fs.existsSync(path.join(root, '..', 'an5Schema'))) {

@@ -84,6 +84,13 @@ export async function applySchema(
     if (!tableExists) {
       db.log(`Creating table ${sqlTableName}...`);
       const columnDefs = model.fields.map((field) => dialect.columnDefinition(field));
+      if (dialect.provider === 'mysql') {
+        for (const field of model.fields) {
+          if (!field.isUnique || field.isId) continue;
+          const uniqueName = field.uniqueName ?? `UQ_${safeName}_${safeIdentifierName(field.name)}`;
+          columnDefs.push(`CONSTRAINT ${dialect.quote(uniqueName)} UNIQUE (${dialect.quote(field.name)})`);
+        }
+      }
       for (const entry of compoundUniques) {
         if (!dialect.supportsNamedUniqueConstraint) continue;
         const fieldsStr = quoteFields(entry.fields).join(', ');
@@ -99,16 +106,22 @@ export async function applySchema(
         db.log(`Adding column ${dialect.quote(field.name)} to table ${sqlTableName}...`);
         await db.execute(dialect.addColumn(sqlTableName, field));
         result.columnsAdded += 1;
-        // A new `@unique` column needs its unique too, and on SQLite that cannot
-        // ride along with the ADD COLUMN — SQLite refuses to add a UNIQUE column.
+        // A new `@unique` column needs its unique too, and on SQLite/MySQL that cannot
+        // ride along with ADD COLUMN (SQLite refuses ADD ... UNIQUE; MySQL rejects
+        // inline `CONSTRAINT <name> UNIQUE`).
         if (field.isUnique && !field.isId && !dialect.supportsUniqueInlineOnAddColumn) {
           // The same name `db:migrate` expects for this column's unique, so the
           // next diff sees push's artifact instead of adding another one.
-          const indexName = field.uniqueName ?? `UQ_${safeName}_${field.name}`;
+          const indexName = field.uniqueName ?? `UQ_${safeName}_${safeIdentifierName(field.name)}`;
           const quoted = dialect.quote(indexName);
           if ((await db.query(dialect.uniqueConstraintExists(tableName, indexName))).length === 0) {
-            db.log(`Creating unique index ${quoted} on table ${sqlTableName}...`);
-            await db.execute(dialect.createUniqueIndex(quoted, sqlTableName, quoteFields([field.name])));
+            if (dialect.supportsNamedUniqueConstraint) {
+              db.log(`Adding unique constraint ${quoted} to table ${sqlTableName}...`);
+              await db.execute(dialect.addUniqueConstraint(quoted, sqlTableName, quoteFields([field.name])));
+            } else {
+              db.log(`Creating unique index ${quoted} on table ${sqlTableName}...`);
+              await db.execute(dialect.createUniqueIndex(quoted, sqlTableName, quoteFields([field.name])));
+            }
             result.uniqueConstraintsAdded += 1;
           }
         }

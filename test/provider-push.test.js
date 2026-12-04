@@ -405,13 +405,15 @@ test('the SQLite autoincrement check looks at the whole type, not its base', () 
   );
 });
 
-test('SQLite drops UNIQUE from ADD COLUMN, because it cannot add one', () => {
-  // Verified against SQLite: "Cannot add a UNIQUE column". The unique is added as a
-  // separate index by the caller instead of being lost.
+test('SQLite and MySQL drop inline UNIQUE from ADD COLUMN so it is added separately', () => {
+  // Verified against SQLite ("Cannot add a UNIQUE column") and MySQL 8.4
+  // (syntax error on inline `CONSTRAINT <name> UNIQUE`). Both add the unique
+  // separately instead of losing it or failing DDL.
   assert.equal(dialectFor('sqlite').supportsUniqueInlineOnAddColumn, false);
-  const added = dialectFor('sqlite').addColumn('[widgets]', column({ isUnique: true }));
-  assert.equal(added, 'ALTER TABLE [widgets] ADD [email] NVARCHAR(255) NOT NULL');
-  for (const provider of ['mssql', 'postgres', 'mysql']) {
+  assert.equal(dialectFor('sqlite').addColumn('[widgets]', column({ isUnique: true })), 'ALTER TABLE [widgets] ADD [email] NVARCHAR(255) NOT NULL');
+  assert.equal(dialectFor('mysql').supportsUniqueInlineOnAddColumn, false);
+  assert.equal(dialectFor('mysql').addColumn('`widgets`', column({ isUnique: true })), 'ALTER TABLE `widgets` ADD `email` NVARCHAR(255) NOT NULL');
+  for (const provider of ['mssql', 'postgres']) {
     assert.equal(dialectFor(provider).supportsUniqueInlineOnAddColumn, true, provider);
     assert.match(dialectFor(provider).addColumn(dialectFor(provider).quoteTable('widgets'), column({ isUnique: true })), /UNIQUE$/, provider);
   }
@@ -540,6 +542,53 @@ test('push names an inline unique the way db:migrate expects', () => {
     dialect.addColumn('[widgets]', models[0].fields[2]),
     'ALTER TABLE [widgets] ADD [code] NVARCHAR(8) NOT NULL CONSTRAINT [UQ_widgets_code] UNIQUE',
   );
+});
+
+test('MySQL push emits table-level named uniques and separate ADD CONSTRAINT on alter', async () => {
+  const { parsePushSchema } = require(path.join(distSrc, 'push-schema.js'));
+  const { applySchema } = require(path.join(distSrc, 'push-apply.js'));
+  const { models, issues } = parsePushSchema(
+    `model Widget {
+       id    INT         @id @default(autoincrement())
+       email VARCHAR(255) @unique(map: "UQ_widgets_email")
+       code  VARCHAR(32)  @unique
+     }`,
+    'mysql',
+  );
+  assert.deepEqual(issues, []);
+
+  const mysql = dialectFor('mysql');
+  assert.equal(mysql.supportsUniqueInlineOnAddColumn, false);
+  assert.doesNotMatch(mysql.columnDefinition(models[0].fields[1]), /CONSTRAINT/);
+  assert.doesNotMatch(mysql.addColumn('`widgets`', models[0].fields[2]), /CONSTRAINT|UNIQUE/);
+
+  const executed = [];
+  const createRes = await applySchema(models, mysql, {
+    query: async () => [],
+    execute: async (sql) => { executed.push(sql); },
+    log: () => {},
+  });
+  assert.equal(createRes.tablesCreated, 1);
+  assert.match(executed[0], /CREATE TABLE `widgets`/);
+  assert.match(executed[0], /CONSTRAINT `UQ_widgets_email` UNIQUE \(`email`\)/);
+  assert.match(executed[0], /CONSTRAINT `UQ_widgets_code` UNIQUE \(`code`\)/);
+  assert.doesNotMatch(executed[0], /NOT NULL CONSTRAINT/);
+
+  const alterSql = [];
+  const alterRes = await applySchema(models, mysql, {
+    query: async (sql) => {
+      if (/information_schema\.tables/.test(sql)) return [{ table_name: 'widgets' }];
+      if (/column_name = 'code'/.test(sql)) return [];
+      if (/information_schema\.table_constraints/.test(sql)) return [];
+      return [{ ok: 1 }];
+    },
+    execute: async (sql) => { alterSql.push(sql); },
+    log: () => {},
+  });
+  assert.equal(alterRes.columnsAdded, 1);
+  assert.equal(alterRes.uniqueConstraintsAdded, 1);
+  assert.equal(alterSql[0], 'ALTER TABLE `widgets` ADD `code` VARCHAR(32) NOT NULL');
+  assert.equal(alterSql[1], 'ALTER TABLE `widgets` ADD CONSTRAINT `UQ_widgets_code` UNIQUE (`code`)');
 });
 
 test('no provider emits T-SQL syntax it does not own', () => {

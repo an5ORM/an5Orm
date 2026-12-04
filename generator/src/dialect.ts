@@ -438,7 +438,10 @@ function createIndexSql(
 }
 
 function createDialect(provider: Provider, quote: (name: string) => string): PushDialect {
-  const supportsUniqueInlineOnAddColumn = provider !== 'sqlite';
+  // SQLite refuses `ALTER TABLE ... ADD ... UNIQUE`, and MySQL rejects inline
+  // `CONSTRAINT <name> UNIQUE` on a column definition, so both add named uniques
+  // via table-level constraints / separate statements.
+  const supportsUniqueInlineOnAddColumn = provider !== 'sqlite' && provider !== 'mysql';
   const quoteTable = (raw: string): string => {
     const { schema, name } = splitQualified(raw);
     return schema ? `${quote(schema)}.${quote(name)}` : quote(name);
@@ -461,10 +464,12 @@ function createDialect(provider: Provider, quote: (name: string) => string): Pus
     const nullable = column.isOptional ? '' : ' NOT NULL';
     // Without `map:` the database names the constraint; with it, push has to use
     // the schema's name so the next migration recognises the artifact instead of
-    // trying to add a second unique for the same column.
+    // trying to add a second unique for the same column. MySQL rejects named
+    // inline `CONSTRAINT ... UNIQUE` on a column definition, so CREATE TABLE
+    // emits it as a table-level constraint instead.
     const unique = column.isUnique && !column.isId
       ? column.uniqueName
-        ? ` CONSTRAINT ${quote(column.uniqueName)} UNIQUE`
+        ? (provider === 'mysql' ? '' : ` CONSTRAINT ${quote(column.uniqueName)} UNIQUE`)
         : ' UNIQUE'
       : '';
     const defaultSql = defaultClause(column.defaultExpr, provider);

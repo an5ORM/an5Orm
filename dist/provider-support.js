@@ -55,9 +55,9 @@ function sqlServerOnlyError(provider, command) {
         `${field_types_1.PROVIDER_LABELS[provider]}'s own tooling.`);
 }
 function migrationProviderError(provider, command) {
-    if (provider === 'mssql' || provider === 'postgres' || provider === 'sqlite')
+    if (provider === 'mssql' || provider === 'postgres' || provider === 'mysql' || provider === 'sqlite')
         return null;
-    return (`❌ ${command} currently supports SQL Server, PostgreSQL, and SQLite, but the connection string selects ` +
+    return (`❌ ${command} currently supports SQL Server, PostgreSQL, MySQL, and SQLite, but the connection string selects ` +
         `${field_types_1.PROVIDER_LABELS[provider]}.\n` +
         `   ${command} requires relational DDL and a transaction-scoped migration lock; ` +
         `${field_types_1.PROVIDER_LABELS[provider]} is not supported by the migration engine yet.`);

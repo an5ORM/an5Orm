@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **`db:migrate` for MySQL** — `db:migrate` (`diff`, `generate`, `apply`, `rollback`, `status`) now supports MySQL alongside SQL Server, PostgreSQL, and SQLite. It introspects `information_schema` tables, columns (`TINYINT(1)`/`BOOLEAN`, `DECIMAL(p,s)`, `DATETIME(n)`, `ENUM`/`SET`), indexes, unique constraints, and views; generates MySQL `MODIFY COLUMN` alter/rollback statements, `DROP INDEX ... ON ...`, `ALTER TABLE ... DROP INDEX ...` unique constraint rollbacks, and `;`-delimited batches executed statement-by-statement; and coordinates concurrent runs with database-scoped `GET_LOCK`/`RELEASE_LOCK`.
+
+### Fixed
+- **MySQL `@unique` DDL syntax in `db:push` and `db:migrate`** — `dialectFor('mysql')` no longer emits invalid inline `CONSTRAINT ... UNIQUE` clauses on column definitions or `ALTER TABLE ... ADD`. Named `@unique` fields now emit table-level `CONSTRAINT ... UNIQUE (...)` clauses in `CREATE TABLE` and separate `ALTER TABLE ... ADD CONSTRAINT ... UNIQUE (...)` statements when altering existing tables.
+
+### Added
 - **`db:pull` for PostgreSQL** — introspect PostgreSQL tables, columns, primary keys, identity/sequence columns (`GENERATED ... AS IDENTITY` and `SERIAL`), unique constraints, indexes, defaults (including `gen_random_uuid()`, `now()`, and cast expressions like `'open'::character varying`), `pgvector`/`PostGIS` extension types (`VECTOR(n)`, `GEOMETRY`, `GEOGRAPHY`), non-default schemas (`@@schema(...)`), and views into `.an5` files. Constraint and index names differing from AN5 defaults are preserved via `map:` on named-constraint providers (`mssql`, `postgres`) so `db:migrate diff` reports pulled schemas in sync.
 - **`db:pull` for SQLite** — introspect SQLite tables, indexes, defaults and views into `.an5` files alongside SQL Server. Declared column types are kept when `PROVIDER_FIELD_TYPES.sqlite` accepts them and otherwise mapped through SQLite's type-affinity rules (`INT` → `INTEGER`, `CHAR`/`CLOB`/`TEXT` → `TEXT`, `BLOB` → `BLOB`, and so on), so untyped view expressions still produce a usable schema. Providers other than SQL Server, PostgreSQL, and SQLite are refused by `pullProviderError()`, which names the provider and why `db:pull` cannot introspect it.
 

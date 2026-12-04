@@ -55,9 +55,9 @@ export function sqlServerOnlyError(provider: Provider, command: string): string 
 }
 
 export function migrationProviderError(provider: Provider, command: string): string | null {
-  if (provider === 'mssql' || provider === 'postgres' || provider === 'sqlite') return null;
+  if (provider === 'mssql' || provider === 'postgres' || provider === 'mysql' || provider === 'sqlite') return null;
   return (
-    `❌ ${command} currently supports SQL Server, PostgreSQL, and SQLite, but the connection string selects ` +
+    `❌ ${command} currently supports SQL Server, PostgreSQL, MySQL, and SQLite, but the connection string selects ` +
     `${PROVIDER_LABELS[provider]}.\n` +
     `   ${command} requires relational DDL and a transaction-scoped migration lock; ` +
     `${PROVIDER_LABELS[provider]} is not supported by the migration engine yet.`

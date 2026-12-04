@@ -57,6 +57,13 @@ const migrationTableName = migrationProvider === 'mssql'
   ? '[dbo].[_an5_migrations]'
   : migrationDialect.quoteTable('_an5_migrations');
 let postgresDefaultSchema: string | undefined;
+let mysqlDefaultDatabase: string | undefined;
+
+function currentDefaultSchema(): string | undefined {
+  if (migrationProvider === 'postgres') return postgresDefaultSchema;
+  if (migrationProvider === 'mysql') return mysqlDefaultDatabase;
+  return undefined;
+}
 
 let _adapter: An5Adapter | null = null;
 async function getDb(): Promise<An5Adapter> {
@@ -105,12 +112,28 @@ async function withMigrationLock<T>(
       }
     } else if (migrationProvider === 'postgres') {
       await tx.exec(`SELECT pg_advisory_xact_lock(hashtext('an5Orm:db:migrations')::bigint)`);
+    } else if (migrationProvider === 'mysql') {
+      const dbName = await getMysqlDefaultDatabase(tx);
+      const lockName = `an5Orm:db:migrations:${dbName}`;
+      const rows = await tx.exec<{ lockResult: number | null }>(
+        'SELECT GET_LOCK(@p_0, 60) AS lockResult',
+        { p_0: lockName },
+      );
+      const lockResult = rows[0]?.lockResult;
+      if (Number(lockResult) !== 1) {
+        throw new Error(`Could not acquire the MySQL migration lock (result: ${String(lockResult)}).`);
+      }
+      try {
+        return await operation(tx);
+      } finally {
+        await tx.exec('SELECT RELEASE_LOCK(@p_0)', { p_0: lockName }).catch(() => undefined);
+      }
     }
     return operation(tx);
   });
 }
 
-function postgresTableParts(tableName: string): { schema?: string; name: string } {
+function qualifiedTableParts(tableName: string): { schema?: string; name: string } {
   const parts = tableName.replace(/["`\[\]]/g, '').split('.').filter(Boolean);
   if (parts.length > 1) {
     return { schema: parts.slice(0, -1).join('.'), name: parts[parts.length - 1] ?? tableName };
@@ -127,6 +150,17 @@ async function getPostgresDefaultSchema(): Promise<string> {
   if (!schema) throw new Error('PostgreSQL has no current schema in the active search_path.');
   postgresDefaultSchema = schema;
   return schema;
+}
+
+async function getMysqlDefaultDatabase(executor?: MigrationExecutor): Promise<string> {
+  if (mysqlDefaultDatabase) return mysqlDefaultDatabase;
+  const rows = executor
+    ? await migrationQuery<{ name: string | null }>(executor, 'SELECT DATABASE() AS `name`')
+    : await (await getDb()).$queryRawUnsafe<{ name: string | null }>('SELECT DATABASE() AS `name`');
+  const dbName = rows[0]?.name;
+  if (!dbName) throw new Error('MySQL connection string must select a default database.');
+  mysqlDefaultDatabase = dbName;
+  return dbName;
 }
 
 // ─── Schema Parser ───────────────────────────────────────────────────────────
@@ -166,7 +200,7 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
     }));
   }
   if (migrationProvider === 'postgres') {
-    const { schema, name } = postgresTableParts(tableName);
+    const { schema, name } = qualifiedTableParts(tableName);
     const schemaPredicate = schema ? 'c.table_schema = @p_1' : 'c.table_schema = current_schema()';
     return (await getDb()).$queryRawUnsafe<DbColumn>(`
       SELECT
@@ -194,6 +228,38 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
       WHERE ${schemaPredicate} AND c.table_name = @p_0
       ORDER BY c.ordinal_position
     `, name, ...(schema ? [schema] : []));
+  }
+  if (migrationProvider === 'mysql') {
+    const { schema, name } = qualifiedTableParts(tableName);
+    const schemaPredicate = schema ? 'c.table_schema = @p_1' : 'c.table_schema = DATABASE()';
+    const rows = await (await getDb()).$queryRawUnsafe<any>(`
+      SELECT
+        c.COLUMN_NAME AS \`columnName\`,
+        c.DATA_TYPE AS \`dataType\`,
+        c.COLUMN_TYPE AS \`columnType\`,
+        c.CHARACTER_MAXIMUM_LENGTH AS \`maxLength\`,
+        c.NUMERIC_PRECISION AS \`precision\`,
+        c.NUMERIC_SCALE AS \`scale\`,
+        c.DATETIME_PRECISION AS \`datetimePrecision\`,
+        (c.IS_NULLABLE = 'YES') AS \`isNullable\`,
+        (c.COLUMN_KEY = 'PRI') AS \`isPrimaryKey\`,
+        (LOWER(c.EXTRA) LIKE '%auto_increment%') AS \`isIdentity\`,
+        c.COLUMN_DEFAULT AS \`defaultValue\`
+      FROM information_schema.columns c
+      WHERE ${schemaPredicate} AND c.table_name = @p_0
+      ORDER BY c.ORDINAL_POSITION
+    `, name, ...(schema ? [schema] : []));
+    return rows.map((row) => ({
+      ...row,
+      ...(row.maxLength !== null && row.maxLength !== undefined ? { maxLength: Number(row.maxLength) } : {}),
+      ...(row.precision !== null && row.precision !== undefined ? { precision: Number(row.precision) } : {}),
+      ...(row.scale !== null && row.scale !== undefined ? { scale: Number(row.scale) } : {}),
+      ...(row.datetimePrecision !== null && row.datetimePrecision !== undefined ? { datetimePrecision: Number(row.datetimePrecision) } : {}),
+      isNullable: Boolean(row.isNullable),
+      isPrimaryKey: Boolean(row.isPrimaryKey),
+      isIdentity: Boolean(row.isIdentity),
+      provider: 'mysql' as const,
+    }));
   }
   return (await getDb()).$queryRawUnsafe<DbColumn>(`
     SELECT
@@ -242,6 +308,18 @@ async function getExistingTables(): Promise<string[]> {
     `);
     return rows.map(row => row.name);
   }
+  if (migrationProvider === 'mysql') {
+    await getMysqlDefaultDatabase();
+    const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
+      SELECT table_name AS \`name\`
+      FROM information_schema.tables
+      WHERE table_schema = DATABASE()
+        AND table_type = 'BASE TABLE'
+        AND table_name <> '_an5_migrations'
+      ORDER BY table_name
+    `);
+    return rows.map(row => row.name);
+  }
   const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
     SELECT
       CASE
@@ -275,6 +353,16 @@ async function getExistingViews(): Promise<string[]> {
     `);
     return rows.map(row => row.name);
   }
+  if (migrationProvider === 'mysql') {
+    await getMysqlDefaultDatabase();
+    const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
+      SELECT table_name AS \`name\`
+      FROM information_schema.views
+      WHERE table_schema = DATABASE()
+      ORDER BY table_name
+    `);
+    return rows.map(row => row.name);
+  }
   const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
     SELECT
       CASE
@@ -298,12 +386,22 @@ async function introspectViewDefinition(viewName: string): Promise<string | null
     return rows[0]?.definition ?? null;
   }
   if (migrationProvider === 'postgres') {
-    const { schema, name } = postgresTableParts(viewName);
+    const { schema, name } = qualifiedTableParts(viewName);
     const schemaPredicate = schema ? 'schemaname = @p_1' : 'schemaname = current_schema()';
     const rows = await (await getDb()).$queryRawUnsafe<{ definition: string | null }>(`
       SELECT definition
       FROM pg_views
       WHERE ${schemaPredicate} AND viewname = @p_0
+    `, name, ...(schema ? [schema] : []));
+    return rows[0]?.definition ?? null;
+  }
+  if (migrationProvider === 'mysql') {
+    const { schema, name } = qualifiedTableParts(viewName);
+    const schemaPredicate = schema ? 'table_schema = @p_1' : 'table_schema = DATABASE()';
+    const rows = await (await getDb()).$queryRawUnsafe<{ definition: string | null }>(`
+      SELECT view_definition AS \`definition\`
+      FROM information_schema.views
+      WHERE ${schemaPredicate} AND table_name = @p_0
     `, name, ...(schema ? [schema] : []));
     return rows[0]?.definition ?? null;
   }
@@ -382,6 +480,16 @@ async function ensureMigrationTable(executor: MigrationExecutor): Promise<void> 
     `);
     return;
   }
+  if (migrationProvider === 'mysql') {
+    await migrationExecute(executor, `
+      CREATE TABLE IF NOT EXISTS ${migrationTableName} (
+        ${migrationDialect.quote('id')} VARCHAR(255) PRIMARY KEY,
+        ${migrationDialect.quote('checksum')} VARCHAR(64) NOT NULL,
+        ${migrationDialect.quote('appliedAt')} DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+      )
+    `);
+    return;
+  }
   await migrationExecute(executor, `
     IF OBJECT_ID('dbo._an5_migrations', 'U') IS NULL
     CREATE TABLE ${migrationTableName} (
@@ -407,6 +515,13 @@ async function migrationTableExists(executor: MigrationExecutor): Promise<boolea
     );
     return rows[0]?.exists === true;
   }
+  if (migrationProvider === 'mysql') {
+    const rows = await migrationQuery<{ name: string }>(
+      executor,
+      `SELECT table_name AS \`name\` FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_an5_migrations'`,
+    );
+    return rows.length > 0;
+  }
   const rows = await migrationQuery<{ name: string }>(
     executor,
     `SELECT name FROM sys.tables WHERE object_id = OBJECT_ID('dbo._an5_migrations')`
@@ -431,7 +546,7 @@ async function getAppliedMigrations(
 }
 
 async function executeBatches(executor: { _executeRaw?: (sql: string, params?: Record<string, any>) => Promise<number>; $executeRawUnsafe?: (sql: string, ...values: any[]) => Promise<number> }, sql: string): Promise<void> {
-  const units = migrationProvider === 'sqlite' ? splitSqlStatements(sql) : splitSqlBatches(sql);
+  const units = migrationProvider === 'sqlite' || migrationProvider === 'mysql' ? splitSqlStatements(sql) : splitSqlBatches(sql);
   for (const batch of units) {
     if (executor._executeRaw) {
       await executor._executeRaw(batch);
@@ -493,7 +608,7 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
     return { indexes, uniqueConstraints, uniqueColumnSets };
   }
   if (migrationProvider === 'postgres') {
-    const { schema, name } = postgresTableParts(tableName);
+    const { schema, name } = qualifiedTableParts(tableName);
     const schemaPredicate = schema ? 'n.nspname = @p_1' : 'n.nspname = current_schema()';
     const indexes = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
       SELECT idx.relname AS name
@@ -522,6 +637,27 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
       indexes: indexes.map(row => row.name),
       uniqueConstraints: uniqueConstraints.map(row => row.name),
     };
+  }
+  if (migrationProvider === 'mysql') {
+    const { schema, name } = qualifiedTableParts(tableName);
+    const schemaPredicate = schema ? 'table_schema = @p_1' : 'table_schema = DATABASE()';
+    const rows = await (await getDb()).$queryRawUnsafe<{ name: string; nonUnique: number }>(`
+      SELECT DISTINCT
+        index_name AS \`name\`,
+        non_unique AS \`nonUnique\`
+      FROM information_schema.statistics
+      WHERE ${schemaPredicate}
+        AND table_name = @p_0
+        AND index_name <> 'PRIMARY'
+      ORDER BY index_name
+    `, name, ...(schema ? [schema] : []));
+    const indexes: string[] = [];
+    const uniqueConstraints: string[] = [];
+    for (const row of rows) {
+      if (Number(row.nonUnique) === 0) uniqueConstraints.push(row.name);
+      else indexes.push(row.name);
+    }
+    return { indexes, uniqueConstraints };
   }
   const indexes = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
     SELECT name
@@ -569,7 +705,7 @@ async function cmdDiff() {
     dbViews,
     introspectViewDefinition,
     migrationProvider,
-    postgresDefaultSchema,
+    currentDefaultSchema(),
   );
 
   if (ops.length === 0) {
@@ -599,7 +735,7 @@ async function cmdGenerate() {
     dbViews,
     introspectViewDefinition,
     migrationProvider,
-    postgresDefaultSchema,
+    currentDefaultSchema(),
   );
 
   if (ops.length === 0) {
@@ -809,37 +945,38 @@ async function cmdStatus() {
   const tableModels = schemaModels.filter(model => !model.isView);
   const viewModels = schemaModels.filter(model => model.isView);
 
+  const defaultSchema = currentDefaultSchema();
   console.log('Schema Models:');
-  const dbTableIdentities = new Set(dbTables.map(name => tableIdentityName(name, postgresDefaultSchema)));
+  const dbTableIdentities = new Set(dbTables.map(name => tableIdentityName(name, defaultSchema)));
   for (const model of tableModels) {
-    const exists = dbTableIdentities.has(tableIdentityName(model.tableName, postgresDefaultSchema));
+    const exists = dbTableIdentities.has(tableIdentityName(model.tableName, defaultSchema));
     const icon = exists ? '✅' : '⚠️';
     console.log(`  ${icon} ${model.name} → ${model.tableName} (${model.fields.length} fields)`);
   }
 
-  const dbViewIdentities = new Set(dbViews.map(name => tableIdentityName(name, postgresDefaultSchema)));
+  const dbViewIdentities = new Set(dbViews.map(name => tableIdentityName(name, defaultSchema)));
   if (viewModels.length > 0 || dbViews.length > 0) {
     console.log('\nSchema Views:');
     for (const view of viewModels) {
-      const exists = dbViewIdentities.has(tableIdentityName(view.tableName, postgresDefaultSchema));
+      const exists = dbViewIdentities.has(tableIdentityName(view.tableName, defaultSchema));
       const icon = exists ? '✅' : '⚠️';
       console.log(`  ${icon} ${view.name} → ${view.tableName} (${view.fields.length} fields)`);
     }
   }
 
   console.log('\nDatabase Tables:');
-  const schemaTableIdentities = new Set(tableModels.map(model => tableIdentityName(model.tableName, postgresDefaultSchema)));
+  const schemaTableIdentities = new Set(tableModels.map(model => tableIdentityName(model.tableName, defaultSchema)));
   for (const table of dbTables) {
-    const inSchema = schemaTableIdentities.has(tableIdentityName(table, postgresDefaultSchema));
+    const inSchema = schemaTableIdentities.has(tableIdentityName(table, defaultSchema));
     const icon = inSchema ? '✅' : '⚠️';
     console.log(`  ${icon} ${table}`);
   }
 
   if (dbViews.length > 0) {
     console.log('\nDatabase Views:');
-    const schemaViewIdentities = new Set(viewModels.map(view => tableIdentityName(view.tableName, postgresDefaultSchema)));
+    const schemaViewIdentities = new Set(viewModels.map(view => tableIdentityName(view.tableName, defaultSchema)));
     for (const view of dbViews) {
-      const inSchema = schemaViewIdentities.has(tableIdentityName(view, postgresDefaultSchema));
+      const inSchema = schemaViewIdentities.has(tableIdentityName(view, defaultSchema));
       const icon = inSchema ? '✅' : '⚠️';
       console.log(`  ${icon} ${view}`);
     }

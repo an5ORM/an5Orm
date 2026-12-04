@@ -34,6 +34,7 @@ export interface SchemaModel {
 export interface DbColumn {
     columnName: string;
     dataType: string;
+    columnType?: string;
     provider?: Provider;
     maxLength?: number;
     precision?: number;

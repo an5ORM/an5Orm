@@ -136,16 +136,18 @@ names and non-default `@@schema(...)` blocks on named-constraint providers, and 
 declared types on SQLite or falling back to SQLite's type-affinity rules). Other
 providers are refused by name before any catalog query runs.
 
-`db:migrate` supports SQL Server, PostgreSQL, and SQLite. MySQL and Google Sheets
-are rejected explicitly until their DDL and concurrency semantics are implemented.
-`apply --preview` and `rollback --preview` display the SQL under a transaction-
-scoped migration lock; they do not create the migration history table or execute
-migration SQL.
+`db:migrate` supports SQL Server, PostgreSQL, MySQL, and SQLite. Google Sheets is
+rejected explicitly because it has no relational DDL or migration lock semantics.
+`apply --preview` and `rollback --preview` display the SQL under a migration
+lock; they do not create the migration history table or execute migration SQL.
 
 SQL Server uses an exclusive application lock, PostgreSQL uses a transaction-scoped
-advisory lock, and SQLite serializes writes through its database transaction. All
-three re-read migration history while holding the transaction and commit each
-migration's SQL and history/checksum update atomically.
+advisory lock, MySQL uses a database-scoped session lock (`GET_LOCK` / `RELEASE_LOCK`),
+and SQLite serializes writes through its database transaction. All four
+re-read migration history while holding the lock and commit each
+migration's history/checksum update with its SQL (note: MySQL DDL statements
+implicitly commit in the engine, while `_an5_migrations` still records only
+completed migrations).
 If another process changes rollback history after a rollback is selected, the
 command stops and asks you to inspect status and retry rather than rolling back a
 different migration.
