@@ -56,6 +56,8 @@ jobs:
           EOF
           npm run generate && node test/generator.test.js
           rm -rf ci-smoke-schema an5Orm.config.js ci-smoke
+      - name: Install SQLite driver for live SQLite tests
+        run: npm install --no-save better-sqlite3
       - name: Run smoke test
         run: npm test
       - name: Build Python package

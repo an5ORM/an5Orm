@@ -1001,7 +1001,8 @@ async function generateDiff(schemaModels, dbTables, introspectTable, introspectA
         const existingDefinition = existingName !== undefined && introspectViewDefinition
             ? await introspectViewDefinition(existingName)
             : null;
-        if (existingName !== undefined && (0, dialect_1.normalizeViewSql)(existingDefinition) === (0, dialect_1.normalizeViewSql)(view.viewSql)) {
+        if (existingName !== undefined &&
+            (0, dialect_1.normalizeViewSql)(existingDefinition, defaultSchema) === (0, dialect_1.normalizeViewSql)(view.viewSql, defaultSchema)) {
             continue;
         }
         const quotedView = quoteTableName(view.tableName, provider);

@@ -182,8 +182,9 @@ export async function applySchema(
     db.log(`Processing view ${sqlViewName}...`);
 
     const rows = await db.query(dialect.viewDefinition(viewName));
-    const existing = rows[0] as { definition?: string | null } | undefined;
-    if (existing && normalizeViewSql(existing.definition) === normalizeViewSql(view.sql)) {
+    const existing = rows[0] as { definition?: string | null; schemaName?: string | null } | undefined;
+    const viewSchema = existing?.schemaName ?? undefined;
+    if (existing && normalizeViewSql(existing.definition, viewSchema) === normalizeViewSql(view.sql, viewSchema)) {
       // The catalog and the schema agree; recreating would just churn dependencies.
       continue;
     }

@@ -1183,7 +1183,10 @@ export async function generateDiff(
       ? await introspectViewDefinition(existingName)
       : null;
 
-    if (existingName !== undefined && normalizeViewSql(existingDefinition) === normalizeViewSql(view.viewSql)) {
+    if (
+      existingName !== undefined &&
+      normalizeViewSql(existingDefinition, defaultSchema) === normalizeViewSql(view.viewSql, defaultSchema)
+    ) {
       continue;
     }
 

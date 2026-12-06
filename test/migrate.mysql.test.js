@@ -202,3 +202,55 @@ test('MySQL ALTER_COLUMN preserves @default and autoincrement() in MODIFY COLUMN
   assert.equal(ops[0].sql, 'ALTER TABLE `items` MODIFY COLUMN `id` BIGINT NOT NULL AUTO_INCREMENT');
   assert.equal(ops[1].sql, "ALTER TABLE `items` MODIFY COLUMN `label` VARCHAR(120) NOT NULL DEFAULT 'draft'");
 });
+
+test('MySQL view diff ignores MySQL catalog VIEW_DEFINITION canonicalization while detecting real edits', async () => {
+  const schema = parseSchemaText(`
+    model Widget {
+      id     INT         @id
+      sku    VARCHAR(64)
+      active BOOLEAN     @default(true)
+      @@map("widgets")
+    }
+
+    view ActiveWidget {
+      id  INT
+      sku VARCHAR(64)
+      @@map("active_widgets")
+      @@sql("SELECT id, sku FROM widgets WHERE active = 1")
+    }
+  `, 'mysql');
+
+  const unchanged = await generateDiff(
+    schema,
+    ['widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'int', isNullable: false, isPrimaryKey: true, isIdentity: false, provider: 'mysql' },
+      { columnName: 'sku', dataType: 'varchar', maxLength: 64, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+      { columnName: 'active', dataType: 'tinyint', columnType: 'tinyint(1)', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+    ],
+    async () => ({ indexes: [], uniqueConstraints: [] }),
+    ['active_widgets'],
+    async () =>
+      'select `an5_ci`.`widgets`.`id` AS `id`,`an5_ci`.`widgets`.`sku` AS `sku` from `an5_ci`.`widgets` where (`an5_ci`.`widgets`.`active` = 1)',
+    'mysql',
+    'an5_ci',
+  );
+  assert.equal(unchanged.some((op) => op.type === 'CREATE_VIEW'), false);
+
+  const changed = await generateDiff(
+    schema,
+    ['widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'int', isNullable: false, isPrimaryKey: true, isIdentity: false, provider: 'mysql' },
+      { columnName: 'sku', dataType: 'varchar', maxLength: 64, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+      { columnName: 'active', dataType: 'tinyint', columnType: 'tinyint(1)', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+    ],
+    async () => ({ indexes: [], uniqueConstraints: [] }),
+    ['active_widgets'],
+    async () =>
+      'select `an5_ci`.`widgets`.`id` AS `id`,`an5_ci`.`widgets`.`sku` AS `sku` from `an5_ci`.`widgets` where (`an5_ci`.`widgets`.`active` = 0)',
+    'mysql',
+    'an5_ci',
+  );
+  assert.equal(changed.some((op) => op.type === 'CREATE_VIEW'), true);
+});

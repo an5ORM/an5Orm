@@ -25,12 +25,7 @@ function canRunSqliteAdapter() {
   ]) {
     if (fs.existsSync(candidate)) return true;
   }
-  try {
-    require('node:sqlite');
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 test('splitSqlStatements splits SQLite DDL while respecting quotes and comments', () => {

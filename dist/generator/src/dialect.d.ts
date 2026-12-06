@@ -122,11 +122,12 @@ export declare function viewSqlBody(sql: string | null | undefined): string;
  * Normalizes a view definition for comparison.
  *
  * A catalog may return `CREATE VIEW [x] AS SELECT ...` while the schema holds
- * only `SELECT ...`. Whitespace and case are not meaningful here either, so both
- * forms reduce to the same string; comparing the raw text would make every push
- * think the view changed.
+ * only `SELECT ...`. Providers also canonicalize whitespace, identifier quotes,
+ * redundant self-aliases (`table.col AS col`), current-schema/single-table
+ * qualifiers, and outer `WHERE` parentheses, so those are normalized outside
+ * string literals before comparison.
  */
-export declare function normalizeViewSql(sql: string | null | undefined): string;
+export declare function normalizeViewSql(sql: string | null | undefined, defaultSchema?: string): string;
 /** The dialect that writes DDL for a provider. */
 export declare function dialectFor(provider: Provider): PushDialect;
 /**

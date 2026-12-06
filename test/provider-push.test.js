@@ -340,9 +340,35 @@ test('view lookups use each provider catalog and compare normalized definitions'
     normalizeViewSql('CREATE VIEW [active_widgets] AS\n  SELECT id FROM widgets;'),
     normalizeViewSql('select   id   from widgets'),
   );
+  assert.equal(
+    normalizeViewSql(
+      'select `an5_ci`.`widgets`.`id` AS `id`,`an5_ci`.`widgets`.`sku` AS `sku` from `an5_ci`.`widgets` where ((`an5_ci`.`widgets`.`active` = 1) and (`an5_ci`.`widgets`.`sku` is not null))',
+      'an5_ci',
+    ),
+    normalizeViewSql('SELECT id, sku FROM widgets WHERE active = 1 AND sku IS NOT NULL', 'an5_ci'),
+  );
+  assert.equal(
+    normalizeViewSql(
+      'select `an5_ci`.`widgets`.`id` AS `id` from `an5_ci`.`widgets` where (((`an5_ci`.`widgets`.`a` = 1) or (`an5_ci`.`widgets`.`b` = 2)) and (`an5_ci`.`widgets`.`c` = 3))',
+      'an5_ci',
+    ),
+    normalizeViewSql('SELECT id FROM widgets WHERE (a = 1 OR b = 2) AND c = 3', 'an5_ci'),
+  );
   assert.notEqual(
     normalizeViewSql('CREATE VIEW [v] AS SELECT id FROM widgets'),
     normalizeViewSql('SELECT id FROM widgets WHERE active = 1'),
+  );
+  assert.notEqual(
+    normalizeViewSql('SELECT id AS widget_id FROM widgets WHERE active = 1', 'an5_ci'),
+    normalizeViewSql('SELECT id AS other_id FROM widgets WHERE active = 1', 'an5_ci'),
+  );
+  assert.notEqual(
+    normalizeViewSql("SELECT id FROM widgets WHERE status = 'Active'"),
+    normalizeViewSql("SELECT id FROM widgets WHERE status = 'active'"),
+  );
+  assert.notEqual(
+    normalizeViewSql('SELECT id FROM widgets WHERE NOT (active = 1)'),
+    normalizeViewSql('SELECT id FROM widgets WHERE NOT active = 1'),
   );
 });
 

@@ -231,7 +231,7 @@ function buildViewDefinition(provider: Provider): (raw: string) => string {
         );
       case 'mysql':
         return (
-          `SELECT view_definition AS definition FROM information_schema.views WHERE table_schema = ` +
+          `SELECT view_definition AS definition, table_schema AS schemaName FROM information_schema.views WHERE table_schema = ` +
           `${schema ? sqlLiteral(schema) : 'DATABASE()'} AND table_name = ${sqlLiteral(name)}`
         );
       case 'sqlite':
@@ -257,16 +257,112 @@ export function viewSqlBody(sql: string | null | undefined): string {
   return body.replace(/;\s*$/, '').trim();
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripOuterConditionParens(sql: string): string {
+  let result = sql;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const clausePattern = /\b(where|having)\s+\(/g;
+    let match: RegExpExecArray | null;
+    while ((match = clausePattern.exec(result)) !== null) {
+      const openIndex = match.index + match[0].length - 1;
+      let depth = 0;
+      let closeIndex = -1;
+      for (let i = openIndex; i < result.length; i++) {
+        if (result[i] === '(') depth += 1;
+        else if (result[i] === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            closeIndex = i;
+            break;
+          }
+        }
+      }
+      if (closeIndex === -1) continue;
+      const tail = result.slice(closeIndex + 1).trimStart();
+      if (tail === '' || /^(?:group\s+by|having|order\s+by|limit|union|except|intersect|for)\b/.test(tail)) {
+        const inner = result.slice(openIndex + 1, closeIndex).trim();
+        result = `${result.slice(0, openIndex)}${inner}${result.slice(closeIndex + 1)}`;
+        changed = true;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Normalizes a view definition for comparison.
  *
  * A catalog may return `CREATE VIEW [x] AS SELECT ...` while the schema holds
- * only `SELECT ...`. Whitespace and case are not meaningful here either, so both
- * forms reduce to the same string; comparing the raw text would make every push
- * think the view changed.
+ * only `SELECT ...`. Providers also canonicalize whitespace, identifier quotes,
+ * redundant self-aliases (`table.col AS col`), current-schema/single-table
+ * qualifiers, and outer `WHERE` parentheses, so those are normalized outside
+ * string literals before comparison.
  */
-export function normalizeViewSql(sql: string | null | undefined): string {
-  return viewSqlBody(sql).replace(/\s+/g, ' ').trim().toLowerCase();
+export function normalizeViewSql(sql: string | null | undefined, defaultSchema?: string): string {
+  const body = viewSqlBody(sql);
+  if (!body) return '';
+
+  const strings: string[] = [];
+  let text = body.replace(/'(?:''|\\.|[^'\\])*'/g, (literal) => {
+    const token = `__an5_str_${strings.length}__`;
+    strings.push(literal);
+    return token;
+  });
+
+  text = text
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/`([a-z_][a-z0-9_$]*)`|"([a-z_][a-z0-9_$]*)"|\[([a-z_][a-z0-9_$]*)\]/g, (_m, a, b, c) => a || b || c)
+    .replace(/\s*\.\s*/g, '.')
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s*(<=|>=|<>|!=|=|<|>)\s*/g, ' $1 ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const schema = defaultSchema?.replace(/[\[\]"`]/g, '').trim().toLowerCase();
+  if (schema && /^[a-z_][a-z0-9_$]*$/.test(schema)) {
+    const schemaPrefix = new RegExp(`(?<![a-z0-9_$.])${escapeRegex(schema)}\\.(?=[a-z_][a-z0-9_$]*)`, 'g');
+    text = text.replace(schemaPrefix, '');
+  }
+
+  // Catalogs such as MySQL emit `<col> AS <col>` for unaliased projections.
+  text = text.replace(/\b((?:[a-z_][a-z0-9_$]*\.)*([a-z_][a-z0-9_$]*))\s+as\s+\2\b/g, '$1');
+
+  // Single-table queries in MySQL rewrite `SELECT id FROM t` to `SELECT t.id FROM t`.
+  const fromCount = text.match(/\bfrom\b/g)?.length ?? 0;
+  if (fromCount === 1) {
+    const singleFrom = text.match(
+      /\bfrom\s+([a-z_][a-z0-9_$]*(?:\.[a-z_][a-z0-9_$]*)?)(?=\s+(?:where|group\s+by|having|order\s+by|limit|union|except|intersect|for)\b|$)/,
+    );
+    if (singleFrom?.[1]) {
+      const tablePrefix = new RegExp(`(?<![a-z0-9_$.])${escapeRegex(singleFrom[1])}\\.(?=[a-z_][a-z0-9_$]*)`, 'g');
+      text = text.replace(tablePrefix, '');
+    }
+  }
+
+  // Strip redundant parens around atomic comparison/null predicates without altering `NOT (...)`.
+  const atomicPredicate =
+    /(?<![a-z0-9_$])\(([a-z_][a-z0-9_$.]*(?:\s*(?:=|<>|!=|<=|>=|<|>)\s*(?:[a-z_][a-z0-9_$.]*|-?\d+(?:\.\d+)?|__an5_str_\d+__)|\s+is(?:\s+not)?\s+null))\)/g;
+  let prev = '';
+  while (prev !== text) {
+    prev = text;
+    text = text.replace(atomicPredicate, (full, inner, offset: number, source: string) =>
+      /\bnot\s*$/i.test(source.slice(0, offset)) ? full : inner,
+    );
+  }
+
+  text = stripOuterConditionParens(text).replace(/\s+/g, ' ').trim();
+
+  return text.replace(/__an5_str_(\d+)__/g, (_m, index) => strings[Number(index)] ?? '');
 }
 
 function buildColumnExists(provider: Provider): (raw: string, column: string) => string {
