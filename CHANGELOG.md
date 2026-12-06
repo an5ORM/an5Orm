@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **Automatic SQLite table-rebuild DDL for `ALTER COLUMN` in `db:migrate`** — `generateColumnDiff()` and `buildDownMigrationSql()` now emit atomic SQLite table-rebuild DDL (`CREATE TABLE [_an5_new_...]`, `INSERT INTO ... SELECT ...`, `DROP TABLE`, `ALTER TABLE ... RENAME TO ...`, index/unique-constraint restoration, and reversible `-- migrate:down` rebuild SQL) when column types or nullability change on SQLite, while preserving unmapped columns and ordering `ADD_COLUMN`/`ADD_INDEX` operations cleanly. `migrate.ts` also accurately detects `AUTOINCREMENT` and explicit/inline SQLite index artifacts and suspends/verifies `PRAGMA foreign_keys` with `PRAGMA foreign_key_check` across transactional `apply` and `rollback`.
+
 ### Fixed
 - **PostgreSQL schema-qualified index rollback and migration-table exclusion in `db:migrate`** — `buildDownMigrationSql()` and `buildIndexDiff()` now qualify `DROP INDEX` with the table's schema on PostgreSQL (e.g., `DROP INDEX "analytics"."ix_events_score"` for `@@schema("analytics")`), preventing rollbacks and stale-index comments from targeting `search_path` instead of the index's schema. `getExistingTables()` in `migrate.ts` now also excludes `_an5_migrations` (plus `pg_toast%`/`pg_temp_%`) on PostgreSQL and SQL Server so `db:migrate diff` stays in sync after migrations are applied.
 

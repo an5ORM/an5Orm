@@ -144,7 +144,9 @@ lock; they do not create the migration history table or execute migration SQL.
 
 SQL Server uses an exclusive application lock, PostgreSQL uses a transaction-scoped
 advisory lock, MySQL uses a database-scoped session lock (`GET_LOCK` / `RELEASE_LOCK`),
-and SQLite serializes writes through its database transaction. All four
+and SQLite serializes writes through its database transaction (automatically generating
+table-rebuild DDL for `ALTER COLUMN` changes with reversible rollback SQL and verifying
+`PRAGMA foreign_key_check` before commit when foreign keys are enabled). All four
 re-read migration history while holding the lock and commit each
 migration's history/checksum update with its SQL (note: MySQL DDL statements
 implicitly commit in the engine, while `_an5_migrations` still records only

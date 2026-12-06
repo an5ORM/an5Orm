@@ -133,6 +133,36 @@ async function withMigrationLock<T>(
   });
 }
 
+async function withSqliteForeignKeysSuspended<T>(
+  db: An5Adapter,
+  operation: (wasForeignKeysEnabled: boolean) => Promise<T>,
+): Promise<T> {
+  if (migrationProvider !== 'sqlite') {
+    return operation(false);
+  }
+  const rows = await db.$queryRawUnsafe<{ foreign_keys: number }>('PRAGMA foreign_keys');
+  const wasEnabled = Number(rows[0]?.foreign_keys ?? 0) === 1;
+  if (!wasEnabled) {
+    return operation(false);
+  }
+  await db.$executeRawUnsafe('PRAGMA foreign_keys = OFF');
+  try {
+    return await operation(true);
+  } finally {
+    await db.$executeRawUnsafe('PRAGMA foreign_keys = ON').catch(() => undefined);
+  }
+}
+
+async function verifySqliteForeignKeys(tx: MigrationTransaction, wasForeignKeysEnabled: boolean, contextLabel: string): Promise<void> {
+  if (migrationProvider !== 'sqlite' || !wasForeignKeysEnabled) return;
+  const violations = await tx.exec<Record<string, unknown>>('PRAGMA foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error(
+      `SQLite foreign key check failed after ${contextLabel}: ${JSON.stringify(violations[0])}`,
+    );
+  }
+}
+
 function qualifiedTableParts(tableName: string): { schema?: string; name: string } {
   const parts = tableName.replace(/["`\[\]]/g, '').split('.').filter(Boolean);
   if (parts.length > 1) {
@@ -182,22 +212,31 @@ function parseSchema(): SchemaModel[] {
 async function introspectTable(tableName: string): Promise<DbColumn[]> {
   if (migrationProvider === 'sqlite') {
     const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
-    const rows = await (await getDb()).$queryRawUnsafe<{
+    const db = await getDb();
+    const tableMeta = await db.$queryRawUnsafe<{ sql: string | null }>(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = @p_0`,
+      bareName,
+    );
+    const tableSql = tableMeta[0]?.sql ?? '';
+    const rows = await db.$queryRawUnsafe<{
       name: string;
       type: string | null;
       notnull: number;
       dflt_value: string | null;
       pk: number;
     }>(`PRAGMA table_info(${migrationDialect.quoteTable(bareName)})`);
-    return rows.map((row) => ({
-      columnName: row.name,
-      dataType: (row.type ?? '').trim() || 'TEXT',
-      isNullable: row.notnull === 0 && row.pk === 0,
-      isPrimaryKey: row.pk > 0,
-      isIdentity: row.pk > 0 && /^INTEGER$/i.test((row.type ?? '').trim()),
-      defaultValue: row.dflt_value ?? undefined,
-      provider: 'sqlite',
-    }));
+    return rows.map((row) => {
+      const trimmedType = (row.type ?? '').trim();
+      return {
+        columnName: row.name,
+        dataType: trimmedType || 'TEXT',
+        isNullable: row.notnull === 0 && row.pk === 0,
+        isPrimaryKey: row.pk > 0,
+        isIdentity: row.pk > 0 && /^INTEGER$/i.test(trimmedType) && /\bAUTOINCREMENT\b/i.test(tableSql),
+        defaultValue: row.dflt_value ?? undefined,
+        provider: 'sqlite',
+      };
+    });
   }
   if (migrationProvider === 'postgres') {
     const { schema, name } = qualifiedTableParts(tableName);
@@ -585,7 +624,9 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
 
     const indexes: string[] = [];
     const uniqueConstraints: string[] = [];
+    const indexDefinitions: Array<{ name: string; sql: string }> = [];
     for (const row of indexRows) {
+      if (row.sql) indexDefinitions.push({ name: row.name, sql: row.sql });
       if (row.sql && /^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(row.sql)) {
         uniqueConstraints.push(row.name);
       } else {
@@ -594,7 +635,8 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
     }
 
     const uniqueColumnSets: string[][] = [];
-    const pragmaIndexes = await db.$queryRawUnsafe<{ name: string; unique: number }>(
+    const inlineUniqueColumnSets: string[][] = [];
+    const pragmaIndexes = await db.$queryRawUnsafe<{ name: string; unique: number; origin?: string }>(
       `PRAGMA index_list(${migrationDialect.quoteTable(bareName)})`,
     );
     for (const idx of pragmaIndexes) {
@@ -606,10 +648,15 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
         .filter((col): col is { seqno: number; name: string } => typeof col.name === 'string')
         .sort((a, b) => a.seqno - b.seqno)
         .map(col => col.name);
-      if (ordered.length > 0) uniqueColumnSets.push(ordered);
+      if (ordered.length > 0) {
+        uniqueColumnSets.push(ordered);
+        if (idx.origin === 'u' || (!idx.origin && idx.name.startsWith('sqlite_autoindex_'))) {
+          inlineUniqueColumnSets.push(ordered);
+        }
+      }
     }
 
-    return { indexes, uniqueConstraints, uniqueColumnSets };
+    return { indexes, uniqueConstraints, uniqueColumnSets, inlineUniqueColumnSets, indexDefinitions };
   }
   if (migrationProvider === 'postgres') {
     const { schema, name } = qualifiedTableParts(tableName);
@@ -817,38 +864,41 @@ async function cmdApply(args: string[] = []) {
   }
 
   let appliedCount = 0;
-  while (true) {
-    const next = await withMigrationLock(db, async (tx) => {
-      const files = listMigrationFiles();
-      if (files.length === 0) return null;
+  await withSqliteForeignKeysSuspended(db, async (wasForeignKeysEnabled) => {
+    while (true) {
+      const next = await withMigrationLock(db, async (tx) => {
+        const files = listMigrationFiles();
+        if (files.length === 0) return null;
 
-      await ensureMigrationTable(tx);
-      const appliedRows = await getAppliedMigrations(tx);
-      verifyMigrationHistory(appliedRows);
-      const applied = new Set(appliedRows.map(row => row.id));
-      const file = files.find(candidate => !applied.has(candidate));
-      if (!file) return null;
+        await ensureMigrationTable(tx);
+        const appliedRows = await getAppliedMigrations(tx);
+        verifyMigrationHistory(appliedRows);
+        const applied = new Set(appliedRows.map(row => row.id));
+        const file = files.find(candidate => !applied.has(candidate));
+        if (!file) return null;
 
-      const content = fs.readFileSync(migrationFilePath(file), 'utf8');
-      const sections = parseMigrationSections(content);
-      const digest = checksum(content);
-      if (splitSqlBatches(sections.up).length === 0) {
-        throw new Error(`Migration ${file} has no up SQL to apply.`);
-      }
-      if (splitSqlBatches(sections.preflight).length > 0) {
-        await executeBatches(tx, sections.preflight);
-      }
-      await executeBatches(tx, sections.up);
-      await tx._executeRaw(
-        `INSERT INTO ${migrationTableName} (${migrationDialect.quote('id')}, ${migrationDialect.quote('checksum')}) VALUES (@id, @checksum)`,
-        { id: file, checksum: digest }
-      );
-      return file;
-    });
-    if (!next) break;
-    appliedCount++;
-    console.log(`✅ Applied ${next}`);
-  }
+        const content = fs.readFileSync(migrationFilePath(file), 'utf8');
+        const sections = parseMigrationSections(content);
+        const digest = checksum(content);
+        if (splitSqlBatches(sections.up).length === 0) {
+          throw new Error(`Migration ${file} has no up SQL to apply.`);
+        }
+        if (splitSqlBatches(sections.preflight).length > 0) {
+          await executeBatches(tx, sections.preflight);
+        }
+        await executeBatches(tx, sections.up);
+        await verifySqliteForeignKeys(tx, wasForeignKeysEnabled, `applying ${file}`);
+        await tx._executeRaw(
+          `INSERT INTO ${migrationTableName} (${migrationDialect.quote('id')}, ${migrationDialect.quote('checksum')}) VALUES (@id, @checksum)`,
+          { id: file, checksum: digest }
+        );
+        return file;
+      });
+      if (!next) break;
+      appliedCount++;
+      console.log(`✅ Applied ${next}`);
+    }
+  });
 
   if (appliedCount === 0) {
     console.log('✅ No pending migrations.');
@@ -922,21 +972,24 @@ async function cmdRollback(args: string[] = []) {
   }
   if (options.preview) return;
 
-  for (const migration of targets) {
-    await withMigrationLock(db, async (tx) => {
-      const applied = await getAppliedMigrations(tx);
-      verifyMigrationHistory(applied);
-      const latest = applied[applied.length - 1];
-      if (!latest || latest.id !== migration.id || latest.checksum !== migration.checksum) {
-        throw new Error(
-          `Migration history changed after rollback selection; expected ${migration.id} to be the latest applied migration. ` +
-            'Inspect status and retry the rollback.',
-        );
-      }
-      await rollbackOne(tx, migration);
-    });
-    console.log(`✅ Rolled back ${migration.id}`);
-  }
+  await withSqliteForeignKeysSuspended(db, async (wasForeignKeysEnabled) => {
+    for (const migration of targets) {
+      await withMigrationLock(db, async (tx) => {
+        const applied = await getAppliedMigrations(tx);
+        verifyMigrationHistory(applied);
+        const latest = applied[applied.length - 1];
+        if (!latest || latest.id !== migration.id || latest.checksum !== migration.checksum) {
+          throw new Error(
+            `Migration history changed after rollback selection; expected ${migration.id} to be the latest applied migration. ` +
+              'Inspect status and retry the rollback.',
+          );
+        }
+        await rollbackOne(tx, migration);
+        await verifySqliteForeignKeys(tx, wasForeignKeysEnabled, `rolling back ${migration.id}`);
+      });
+      console.log(`✅ Rolled back ${migration.id}`);
+    }
+  });
 }
 
 async function cmdStatus() {

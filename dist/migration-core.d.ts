@@ -53,6 +53,8 @@ export interface MigrationOp {
     sql?: string;
     /** For `CREATE_VIEW`: the definition to restore on rollback. */
     previousSql?: string;
+    /** For operations whose rollback cannot be inferred from a single column alone (e.g. SQLite table rebuilds). */
+    rollbackSql?: string;
     previousSqlType?: string;
     previousNullable?: boolean;
     riskWarnings?: string[];
@@ -62,6 +64,17 @@ export interface TableArtifacts {
     indexes?: string[];
     uniqueConstraints?: string[];
     uniqueColumnSets?: string[][];
+    /** Column sets backing inline table `UNIQUE` constraints (`PRAGMA index_list` origin `'u'` in SQLite). */
+    inlineUniqueColumnSets?: string[][];
+    /** Explicit index/unique-index DDL statements on the table, used to restore indexes after a SQLite table rebuild. */
+    indexDefinitions?: Array<{
+        name: string;
+        sql: string;
+    }>;
+}
+export interface ColumnDiffContext {
+    artifacts?: TableArtifacts;
+    existingTableNames?: ReadonlySet<string>;
 }
 export interface MigrationSections {
     preflight: string;
@@ -123,7 +136,7 @@ export declare function buildCreateTableSql(model: SchemaModel, provider?: Provi
  */
 export declare function buildCreateViewSql(model: SchemaModel, provider?: Provider): string;
 export declare function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider?: Provider): void;
-export declare function generateColumnDiff(model: SchemaModel, dbColumns: DbColumn[], ops: MigrationOp[], provider?: Provider): void;
+export declare function generateColumnDiff(model: SchemaModel, dbColumns: DbColumn[], ops: MigrationOp[], provider?: Provider, context?: ColumnDiffContext): void;
 export declare function generateDiff(schemaModels: SchemaModel[], dbTables: string[], introspectTable: (tableName: string) => Promise<DbColumn[]>, introspectArtifacts?: (tableName: string) => Promise<TableArtifacts>, dbViews?: string[], introspectViewDefinition?: (viewName: string) => Promise<string | null>, provider?: Provider, defaultSchema?: string): Promise<MigrationOp[]>;
 export declare function buildMigrationFile(timestamp: string, ops: MigrationOp[], provider?: Provider): string;
 export declare function buildDownMigrationSql(ops: MigrationOp[], provider?: Provider): string;

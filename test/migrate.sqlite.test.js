@@ -240,3 +240,262 @@ view ActiveWidget {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('migration-core generates SQLite table-rebuild DDL and reversible down SQL for ALTER_COLUMN', async () => {
+  const schema = parseSchemaText(`
+model Widget {
+  id     INTEGER @id @default(autoincrement())
+  sku    TEXT    @unique
+  name   TEXT
+  weight TEXT    @default("0")
+  bio    TEXT?
+  @@map("widgets")
+  @@unique([name, weight])
+  @@index([name])
+  @@index([bio])
+}
+`, 'sqlite');
+
+  const ops = await generateDiff(
+    schema,
+    ['widgets', '_an5_new_widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'INTEGER', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'sqlite' },
+      { columnName: 'sku', dataType: 'TEXT', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+      { columnName: 'name', dataType: 'TEXT', isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+      { columnName: 'weight', dataType: 'REAL', isNullable: false, isPrimaryKey: false, isIdentity: false, defaultValue: '0', provider: 'sqlite' },
+      { columnName: 'legacy', dataType: 'TEXT', isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+    ],
+    async () => ({
+      indexes: ['IX_widgets_name'],
+      uniqueConstraints: [],
+      uniqueColumnSets: [['sku'], ['name', 'weight']],
+      inlineUniqueColumnSets: [['sku'], ['name', 'weight']],
+      indexDefinitions: [
+        { name: 'IX_widgets_name', sql: 'CREATE INDEX [IX_widgets_name] ON [widgets] ([name])' },
+      ],
+    }),
+    [],
+    undefined,
+    'sqlite',
+  );
+
+  // Single atomic rebuild op emitted before ADD_COLUMN on the same table
+  const alterIndex = ops.findIndex((op) => op.type === 'ALTER_COLUMN');
+  const addColIndex = ops.findIndex((op) => op.type === 'ADD_COLUMN' && op.column === 'bio');
+  assert.ok(alterIndex >= 0);
+  assert.ok(addColIndex > alterIndex);
+  assert.equal(ops.filter((op) => op.type === 'ALTER_COLUMN').length, 1);
+
+  const alterOp = ops[alterIndex];
+  assert.equal(alterOp.column, 'name, weight');
+  assert.ok(alterOp.riskWarnings?.some((w) => w.includes('NULL to NOT NULL')));
+  assert.ok(alterOp.riskWarnings?.some((w) => w.includes('REAL to TEXT')));
+
+  // Avoids collision with existing `_an5_new_widgets`, preserves `legacy`, restores `IX_widgets_name`
+  assert.match(alterOp.sql, /CREATE TABLE \[_an5_new_widgets_1\]/);
+  assert.match(alterOp.sql, /\[id\] INTEGER PRIMARY KEY AUTOINCREMENT/);
+  assert.match(alterOp.sql, /\[sku\] TEXT NOT NULL CONSTRAINT \[UQ_widgets_sku\] UNIQUE/);
+  assert.match(alterOp.sql, /\[name\] TEXT NOT NULL/);
+  assert.match(alterOp.sql, /\[weight\] TEXT NOT NULL DEFAULT '0'/);
+  assert.match(alterOp.sql, /\[legacy\] TEXT/);
+  assert.match(alterOp.sql, /UNIQUE \(\[name\], \[weight\]\)/);
+  assert.match(
+    alterOp.sql,
+    /INSERT INTO \[_an5_new_widgets_1\] \(\[id\], \[sku\], \[name\], \[weight\], \[legacy\]\) SELECT \[id\], \[sku\], \[name\], \[weight\], \[legacy\] FROM \[widgets\]/,
+  );
+  assert.match(alterOp.sql, /DROP TABLE \[widgets\]/);
+  assert.match(alterOp.sql, /ALTER TABLE \[_an5_new_widgets_1\] RENAME TO \[widgets\]/);
+  assert.match(alterOp.sql, /CREATE INDEX \[IX_widgets_name\] ON \[widgets\] \(\[name\]\)/);
+
+  // Commented DROP_COLUMN remains safe and non-destructive
+  const dropLegacy = ops.find((op) => op.type === 'DROP_COLUMN' && op.column === 'legacy');
+  assert.ok(dropLegacy);
+  assert.match(dropLegacy.sql, /^-- ALTER TABLE \[widgets\] DROP COLUMN \[legacy\]/);
+
+  // Rollback SQL drops added index/column first, then rebuilds table back to v1 types and defaults
+  const file = buildMigrationFile('2026-12-06T00-00-00', ops, 'sqlite');
+  assert.match(file, /-- WARNING: Column changes from NULL to NOT NULL/);
+  const down = buildDownMigrationSql(ops, 'sqlite');
+  const dropIdxPos = down.indexOf('DROP INDEX [IX_widgets_bio]');
+  const dropColPos = down.indexOf('ALTER TABLE [widgets] DROP COLUMN [bio]');
+  const rebuildDownPos = down.indexOf('CREATE TABLE [_an5_new_widgets_1]');
+  assert.ok(dropIdxPos >= 0 && dropColPos > dropIdxPos && rebuildDownPos > dropColPos);
+  assert.match(down, /\[name\] TEXT,/);
+  assert.match(down, /\[weight\] REAL NOT NULL DEFAULT 0/);
+  assert.match(down, /CREATE INDEX \[IX_widgets_name\] ON \[widgets\] \(\[name\]\)/);
+});
+
+maybeLive('db:migrate applies and rolls back SQLite ALTER_COLUMN table rebuilds end-to-end with foreign keys', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-rebuild-'));
+  const schemaDir = path.join(workDir, 'schema');
+  const dbPath = path.join(workDir, 'rebuild.sqlite');
+  fs.mkdirSync(schemaDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(workDir, 'an5Orm.config.js'),
+    `module.exports = {
+  connectionString: ${JSON.stringify(`sqlite:${dbPath}`)},
+  schemaDir: './schema',
+};
+`,
+    'utf8',
+  );
+
+  const runMigrate = (...args) =>
+    execFileSync(process.execPath, [migrateScript, ...args], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
+
+  const Database = require('better-sqlite3');
+
+  try {
+    // 1. Apply v1 schema
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Widget {
+  id     INTEGER @id @default(autoincrement())
+  sku    TEXT    @unique
+  name   TEXT?
+  weight REAL    @default(0)
+  code   TEXT?   @unique
+  @@map("widgets")
+  @@unique([name, weight])
+  @@index([name])
+}
+`,
+      'utf8',
+    );
+
+    assert.match(runMigrate('generate'), /Migration written to:/);
+    assert.match(runMigrate('apply'), /Applied /);
+
+    // Seed data plus a child table with a foreign key referencing widgets(id)
+    {
+      const db = new Database(dbPath);
+      try {
+        db.pragma('foreign_keys = ON');
+        db.exec(`
+          CREATE TABLE [widget_notes] (
+            [id] INTEGER PRIMARY KEY AUTOINCREMENT,
+            [widget_id] INTEGER NOT NULL REFERENCES [widgets]([id]),
+            [body] TEXT NOT NULL
+          );
+          INSERT INTO [widgets] ([sku], [name], [weight], [code]) VALUES ('SKU-1', 'Alpha', 1.5, 'C1');
+          INSERT INTO [widget_notes] ([widget_id], [body]) VALUES (1, 'Primary widget');
+        `);
+      } finally {
+        db.close();
+      }
+    }
+
+    // 2. Evolve schema: alter nullability on `name`, alter type/default on `weight`, add `bio` + index
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Widget {
+  id     INTEGER @id @default(autoincrement())
+  sku    TEXT    @unique
+  name   TEXT
+  weight TEXT    @default("0")
+  code   TEXT?   @unique
+  bio    TEXT?
+  @@map("widgets")
+  @@unique([name, weight])
+  @@index([name])
+  @@index([bio])
+}
+`,
+      'utf8',
+    );
+
+    const diff2 = runMigrate('diff');
+    assert.match(diff2, /ALTER_COLUMN: widgets/);
+    assert.match(diff2, /CREATE TABLE \[_an5_new_widgets\]/);
+    assert.match(runMigrate('generate'), /Migration written to:/);
+
+    const preview2 = runMigrate('apply', '--preview');
+    assert.match(preview2, /ALTER TABLE \[_an5_new_widgets\] RENAME TO \[widgets\]/);
+
+    assert.match(runMigrate('apply'), /Applied /);
+    const diffAfterApply = runMigrate('diff');
+    assert.equal(diffAfterApply.includes('widgets'), false);
+    assert.match(diffAfterApply, /DROP_TABLE: widget_notes/);
+
+    // Verify rebuilt table columns, preserved rows, indexes, and foreign-key child table
+    {
+      const db = new Database(dbPath);
+      try {
+        const cols = db.prepare('PRAGMA table_info([widgets])').all();
+        const byName = Object.fromEntries(cols.map((c) => [c.name, c]));
+        assert.equal(byName.name.notnull, 1);
+        assert.equal(byName.weight.type, 'TEXT');
+        assert.equal(byName.bio.type, 'TEXT');
+
+        const rows = db.prepare('SELECT id, sku, name, weight, code, bio FROM [widgets]').all();
+        assert.deepEqual(rows, [{ id: 1, sku: 'SKU-1', name: 'Alpha', weight: '1.5', code: 'C1', bio: null }]);
+
+        const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'widgets'").all().map((r) => r.name);
+        assert.ok(indexes.includes('IX_widgets_name'));
+        assert.ok(indexes.includes('IX_widgets_bio'));
+        assert.throws(
+          () => db.prepare("INSERT INTO [widgets] ([sku], [name], [weight], [code]) VALUES ('SKU-DUP', 'Beta', 2.0, 'C1')").run(),
+          /UNIQUE constraint failed/,
+        );
+
+        const notes = db.prepare('SELECT widget_id, body FROM [widget_notes]').all();
+        assert.deepEqual(notes, [{ widget_id: 1, body: 'Primary widget' }]);
+        assert.deepEqual(db.pragma('foreign_key_check'), []);
+      } finally {
+        db.close();
+      }
+    }
+
+    // 3. Roll back v2 and verify original types/nullability/data are restored
+    const migrationFiles = fs.readdirSync(path.join(workDir, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
+    assert.equal(migrationFiles.length, 2);
+
+    assert.match(runMigrate('rollback', '--to', migrationFiles[1]), /Rolled back /);
+    {
+      const db = new Database(dbPath);
+      try {
+        const cols = db.prepare('PRAGMA table_info([widgets])').all();
+        const byName = Object.fromEntries(cols.map((c) => [c.name, c]));
+        assert.equal(byName.name.notnull, 0);
+        assert.equal(byName.weight.type, 'REAL');
+        assert.equal(byName.bio, undefined);
+        const rows = db.prepare('SELECT id, sku, name, weight, code FROM [widgets]').all();
+        assert.deepEqual(rows, [{ id: 1, sku: 'SKU-1', name: 'Alpha', weight: 1.5, code: 'C1' }]);
+      } finally {
+        db.close();
+      }
+    }
+
+    // 4. Verify NULL-to-NOT NULL rebuild fails atomically and leaves no temp table behind
+    {
+      const db = new Database(dbPath);
+      try {
+        db.prepare("INSERT INTO [widgets] ([sku], [name], [weight], [code]) VALUES ('SKU-2', NULL, 2.0, 'C2')").run();
+      } finally {
+        db.close();
+      }
+    }
+
+    assert.throws(() => runMigrate('apply'), /NOT NULL constraint failed/);
+    {
+      const db = new Database(dbPath);
+      try {
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+        assert.equal(tables.includes('_an5_new_widgets'), false);
+        assert.ok(tables.includes('widgets'));
+        assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM [widgets]').get().cnt, 2);
+      } finally {
+        db.close();
+      }
+    }
+    assert.match(runMigrate('status'), /Applied migrations: 1/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

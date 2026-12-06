@@ -76,6 +76,8 @@ export interface MigrationOp {
   sql?: string;
   /** For `CREATE_VIEW`: the definition to restore on rollback. */
   previousSql?: string;
+  /** For operations whose rollback cannot be inferred from a single column alone (e.g. SQLite table rebuilds). */
+  rollbackSql?: string;
   previousSqlType?: string;
   previousNullable?: boolean;
   riskWarnings?: string[];
@@ -86,6 +88,15 @@ export interface TableArtifacts {
   indexes?: string[];
   uniqueConstraints?: string[];
   uniqueColumnSets?: string[][];
+  /** Column sets backing inline table `UNIQUE` constraints (`PRAGMA index_list` origin `'u'` in SQLite). */
+  inlineUniqueColumnSets?: string[][];
+  /** Explicit index/unique-index DDL statements on the table, used to restore indexes after a SQLite table rebuild. */
+  indexDefinitions?: Array<{ name: string; sql: string }>;
+}
+
+export interface ColumnDiffContext {
+  artifacts?: TableArtifacts;
+  existingTableNames?: ReadonlySet<string>;
 }
 
 export interface MigrationSections {
@@ -981,15 +992,274 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
   }
 }
 
+function sqliteTempTableName(tableName: string, existingTableNames?: ReadonlySet<string>): string {
+  const base = `_an5_new_${safeIdentifierName(tableName)}`;
+  const used = new Set(Array.from(existingTableNames ?? [], name => name.toLowerCase()));
+  used.add(tableName.toLowerCase());
+  if (!used.has(base.toLowerCase())) return base;
+  let suffix = 1;
+  while (used.has(`${base}_${suffix}`.toLowerCase())) {
+    suffix++;
+  }
+  return `${base}_${suffix}`;
+}
+
+function sqliteUniqueKey(cols: string[]): string {
+  return cols.map(col => col.toLowerCase()).join(',');
+}
+
+function formatSqliteColumnFromDb(
+  col: DbColumn,
+  inlineUnique: boolean,
+  primaryKeyInline: boolean,
+): string {
+  const dialect = dialectFor('sqlite');
+  const type = (col.dataType || 'TEXT').trim().toUpperCase() || 'TEXT';
+  const parts = [`${dialect.quote(col.columnName)} ${type}`];
+  if (primaryKeyInline && col.isPrimaryKey) {
+    parts.push('PRIMARY KEY');
+    if (col.isIdentity && type === 'INTEGER') parts.push('AUTOINCREMENT');
+  } else if (!col.isNullable) {
+    parts.push('NOT NULL');
+  }
+  if (col.defaultValue !== undefined && col.defaultValue.trim() !== '') {
+    parts.push(`DEFAULT ${col.defaultValue.trim()}`);
+  }
+  if (inlineUnique && !col.isPrimaryKey) {
+    parts.push('UNIQUE');
+  }
+  return parts.join(' ');
+}
+
+function sqliteRecreateIndexStatements(model: SchemaModel, artifacts: TableArtifacts | undefined): string[] {
+  if (!artifacts) return [];
+  if (artifacts.indexDefinitions) {
+    return artifacts.indexDefinitions
+      .map(def => def.sql.trim().replace(/;+\s*$/, ''))
+      .filter(Boolean);
+  }
+  const dialect = dialectFor('sqlite');
+  const quotedTable = quoteTableName(model.tableName, 'sqlite');
+  const existingIndexes = new Set((artifacts.indexes ?? []).map(name => name.toLowerCase()));
+  const existingUniques = new Set((artifacts.uniqueConstraints ?? []).map(name => name.toLowerCase()));
+  const statements: string[] = [];
+
+  for (const field of model.fields) {
+    if (!field.isUnique || field.isId) continue;
+    const constraintName = field.uniqueName || fieldUniqueConstraintName(model, field);
+    if (existingUniques.has(constraintName.toLowerCase())) {
+      statements.push(dialect.createUniqueIndex(dialect.quote(constraintName), quotedTable, [dialect.quote(field.name)]));
+    }
+  }
+
+  for (let idx = 0; idx < model.compoundUniques.length; idx++) {
+    const definition = model.compoundUniques[idx];
+    if (definition === undefined) continue;
+    const fields = schemaIndexFields(definition);
+    const constraintName = schemaIndexName(definition, () => compoundUniqueConstraintName(model, idx));
+    if (existingUniques.has(constraintName.toLowerCase())) {
+      statements.push(
+        dialect.createUniqueIndex(dialect.quote(constraintName), quotedTable, fields.map(field => dialect.quote(field))),
+      );
+    }
+  }
+
+  for (const definition of model.indexes) {
+    const fields = schemaIndexFields(definition);
+    const name = schemaIndexName(definition, flds => indexName(model, flds));
+    if (existingIndexes.has(name.toLowerCase())) {
+      const includeFields = Array.isArray(definition) ? [] : definition.includeFields || [];
+      const filter = Array.isArray(definition) ? undefined : definition.filter;
+      const options = Array.isArray(definition) ? undefined : definition.options;
+      statements.push(
+        dialect.createIndex(
+          dialect.quote(name),
+          quotedTable,
+          fields.map(field => dialect.quote(field)),
+          {
+            includeFields: includeFields.map(field => dialect.quote(field)),
+            filter,
+            options,
+          },
+        ),
+      );
+    }
+  }
+
+  return statements;
+}
+
+function buildSqliteTableRebuildSql(
+  tableName: string,
+  columnDefs: string[],
+  copyColumns: string[],
+  recreateIndexes: string[],
+  existingTableNames?: ReadonlySet<string>,
+): string {
+  const dialect = dialectFor('sqlite');
+  const quotedTable = quoteTableName(tableName, 'sqlite');
+  const tempName = sqliteTempTableName(tableName, existingTableNames);
+  const quotedTemp = quoteTableName(tempName, 'sqlite');
+  const quotedCols = copyColumns.map(col => dialect.quote(col)).join(', ');
+  const statements = [
+    'PRAGMA defer_foreign_keys = ON',
+    'PRAGMA foreign_keys = OFF',
+    dialect.createTable(quotedTemp, columnDefs),
+    ...(copyColumns.length > 0
+      ? [`INSERT INTO ${quotedTemp} (${quotedCols}) SELECT ${quotedCols} FROM ${quotedTable}`]
+      : []),
+    `DROP TABLE ${quotedTable}`,
+    `ALTER TABLE ${quotedTemp} RENAME TO ${quotedTable}`,
+    ...recreateIndexes,
+    'PRAGMA foreign_keys = ON',
+    'PRAGMA defer_foreign_keys = OFF',
+  ];
+  return statements.join(';\n');
+}
+
+function buildSqliteAlterColumnOp(
+  model: SchemaModel,
+  dbColumns: DbColumn[],
+  altered: Array<{ field: SchemaField; dbType: string; schemaType: string; dbNullable: boolean; schemaNullable: boolean; detail: string }>,
+  context?: ColumnDiffContext,
+): MigrationOp {
+  const dialect = dialectFor('sqlite');
+  const artifacts = context?.artifacts;
+  const schemaFieldMap = new Map(model.fields.map(f => [f.name.toLowerCase(), f]));
+  const recreateIndexes = sqliteRecreateIndexStatements(model, artifacts);
+
+  const namedUniqueNames = new Set((artifacts?.uniqueConstraints ?? []).map(n => n.toLowerCase()));
+  const explicitInlineKeys = artifacts?.inlineUniqueColumnSets
+    ? new Set(artifacts.inlineUniqueColumnSets.map(sqliteUniqueKey))
+    : null;
+  const allUniqueKeys = artifacts?.uniqueColumnSets
+    ? new Set(artifacts.uniqueColumnSets.map(sqliteUniqueKey))
+    : null;
+
+  const isInlineUniqueKey = (key: string, constraintName?: string): boolean => {
+    if (explicitInlineKeys) return explicitInlineKeys.has(key);
+    if (allUniqueKeys) {
+      if (!allUniqueKeys.has(key)) return false;
+      return !constraintName || !namedUniqueNames.has(constraintName.toLowerCase());
+    }
+    return true;
+  };
+
+  const hasSchemaId = model.fields.some(f => f.isId);
+  const unmappedPks = dbColumns.filter(c => !schemaFieldMap.has(c.columnName.toLowerCase()) && c.isPrimaryKey);
+  const upColDefs = dbColumns.map(dbCol => {
+    const f = schemaFieldMap.get(dbCol.columnName.toLowerCase());
+    if (f) {
+      const constraintName = f.uniqueName ?? fieldUniqueConstraintName(model, f);
+      const keepInlineUnique = f.isUnique && !f.isId && isInlineUniqueKey(f.name.toLowerCase(), constraintName);
+      return dialect.columnDefinition({
+        name: f.name,
+        sqlType: f.sqlType,
+        isId: f.isId,
+        isUnique: keepInlineUnique,
+        isOptional: f.isOptional,
+        uniqueName: keepInlineUnique ? (f.uniqueName ?? constraintName) : undefined,
+        defaultExpr: f.defaultValue,
+      });
+    }
+    const inlineUnique = isInlineUniqueKey(dbCol.columnName.toLowerCase());
+    return formatSqliteColumnFromDb(dbCol, inlineUnique, !hasSchemaId && unmappedPks.length === 1);
+  });
+
+  if (!hasSchemaId && unmappedPks.length > 1) {
+    upColDefs.push(`PRIMARY KEY (${unmappedPks.map(c => dialect.quote(c.columnName)).join(', ')})`);
+  }
+
+  for (let idx = 0; idx < model.compoundUniques.length; idx++) {
+    const definition = model.compoundUniques[idx];
+    if (definition === undefined) continue;
+    const fields = schemaIndexFields(definition);
+    const constraintName = schemaIndexName(definition, () => compoundUniqueConstraintName(model, idx));
+    if (isInlineUniqueKey(sqliteUniqueKey(fields), constraintName)) {
+      upColDefs.push(`UNIQUE (${fields.map(field => dialect.quote(field)).join(', ')})`);
+    }
+  }
+
+  const dbPkColumns = dbColumns.filter(c => c.isPrimaryKey);
+  const downColDefs = dbColumns.map(dbCol => {
+    const f = schemaFieldMap.get(dbCol.columnName.toLowerCase());
+    const constraintName = f ? (f.uniqueName ?? fieldUniqueConstraintName(model, f)) : undefined;
+    const inlineUnique = artifacts
+      ? isInlineUniqueKey(dbCol.columnName.toLowerCase(), constraintName)
+      : Boolean(f?.isUnique && !f.isId);
+    return formatSqliteColumnFromDb(dbCol, inlineUnique, dbPkColumns.length === 1);
+  });
+
+  if (dbPkColumns.length > 1) {
+    downColDefs.push(`PRIMARY KEY (${dbPkColumns.map(c => dialect.quote(c.columnName)).join(', ')})`);
+  }
+
+  if (explicitInlineKeys) {
+    for (const cols of artifacts?.inlineUniqueColumnSets ?? []) {
+      if (cols.length > 1) {
+        downColDefs.push(`UNIQUE (${cols.map(c => dialect.quote(c)).join(', ')})`);
+      }
+    }
+  } else if (artifacts) {
+    for (let idx = 0; idx < model.compoundUniques.length; idx++) {
+      const definition = model.compoundUniques[idx];
+      if (definition === undefined) continue;
+      const fields = schemaIndexFields(definition);
+      const constraintName = schemaIndexName(definition, () => compoundUniqueConstraintName(model, idx));
+      if (isInlineUniqueKey(sqliteUniqueKey(fields), constraintName)) {
+        downColDefs.push(`UNIQUE (${fields.map(field => dialect.quote(field)).join(', ')})`);
+      }
+    }
+  } else {
+    for (const definition of model.compoundUniques) {
+      const fields = schemaIndexFields(definition);
+      downColDefs.push(`UNIQUE (${fields.map(field => dialect.quote(field)).join(', ')})`);
+    }
+  }
+
+  const copyColumns = dbColumns.map(col => col.columnName);
+  const riskWarnings = altered.flatMap(a =>
+    buildAlterColumnWarnings(a.dbType, a.schemaType, a.dbNullable, a.schemaNullable),
+  );
+
+  return {
+    type: 'ALTER_COLUMN',
+    table: model.tableName,
+    column: altered.length === 1 ? altered[0]!.field.name : altered.map(a => a.field.name).join(', '),
+    details: altered.length === 1
+      ? altered[0]!.detail
+      : altered.map(a => `${a.field.name}: ${a.detail}`).join('; '),
+    sql: buildSqliteTableRebuildSql(model.tableName, upColDefs, copyColumns, recreateIndexes, context?.existingTableNames),
+    rollbackSql: buildSqliteTableRebuildSql(model.tableName, downColDefs, copyColumns, recreateIndexes, context?.existingTableNames),
+    ...(altered.length === 1
+      ? {
+          previousSqlType: altered[0]!.dbType,
+          previousNullable: altered[0]!.dbNullable,
+        }
+      : {}),
+    riskWarnings,
+    preflightSql: [],
+  };
+}
+
 export function generateColumnDiff(
   model: SchemaModel,
   dbColumns: DbColumn[],
   ops: MigrationOp[],
-  provider: Provider = DEFAULT_PROVIDER
+  provider: Provider = DEFAULT_PROVIDER,
+  context?: ColumnDiffContext,
 ): void {
   const dialect = dialectFor(provider);
   const dbColumnMap = new Map(dbColumns.map(c => [c.columnName.toLowerCase(), c]));
   const schemaFields = model.fields;
+  const sqliteAltered: Array<{
+    field: SchemaField;
+    dbType: string;
+    schemaType: string;
+    dbNullable: boolean;
+    schemaNullable: boolean;
+    detail: string;
+  }> = [];
 
   for (const f of schemaFields) {
     const existing = dbColumnMap.get(f.name.toLowerCase());
@@ -1029,6 +1299,22 @@ export function generateColumnDiff(
     const nullableChanged = schemaNullable !== dbNullable;
 
     if (typeChanged || nullableChanged) {
+      const detail = typeChanged
+        ? `type ${dbType} -> ${schemaType}${nullableChanged ? `, nullable ${dbNullable} -> ${schemaNullable}` : ''}`
+        : `nullable ${dbNullable} -> ${schemaNullable}`;
+
+      if (provider === 'sqlite') {
+        sqliteAltered.push({
+          field: f,
+          dbType,
+          schemaType,
+          dbNullable,
+          schemaNullable,
+          detail,
+        });
+        continue;
+      }
+
       const riskWarnings = buildAlterColumnWarnings(dbType, schemaType, dbNullable, schemaNullable);
       const preflightSql = buildAlterColumnPreflightSql(
         model.tableName,
@@ -1054,8 +1340,6 @@ export function generateColumnDiff(
         statements.push(
           `ALTER TABLE ${table} MODIFY COLUMN ${column} ${f.sqlType}${schemaNullable ? ' NULL' : ' NOT NULL'}${defaultPart}`,
         );
-      } else if (provider === 'sqlite') {
-        statements.push(`-- SQLite does not support ALTER COLUMN; recreate ${table} to alter ${column}`);
       } else {
         if (typeChanged) statements.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${f.sqlType}`);
         if (nullableChanged) {
@@ -1068,15 +1352,27 @@ export function generateColumnDiff(
         type: 'ALTER_COLUMN',
         table: model.tableName,
         column: f.name,
-        details: typeChanged
-          ? `type ${dbType} -> ${schemaType}${nullableChanged ? `, nullable ${dbNullable} -> ${schemaNullable}` : ''}`
-          : `nullable ${dbNullable} -> ${schemaNullable}`,
+        details: detail,
         sql: statements.join(';\n'),
         previousSqlType: dbType,
         previousNullable: dbNullable,
         riskWarnings,
         preflightSql,
       });
+    }
+  }
+
+  if (provider === 'sqlite' && sqliteAltered.length > 0) {
+    // Emit the SQLite table rebuild before any ADD_COLUMN operations on this table so
+    // ADD_COLUMN runs against the rebuilt table and rollback drops added columns first.
+    const firstTableOpIndex = ops.findIndex(
+      op => op.table.toLowerCase() === model.tableName.toLowerCase() && op.type === 'ADD_COLUMN',
+    );
+    const rebuildOp = buildSqliteAlterColumnOp(model, dbColumns, sqliteAltered, context);
+    if (firstTableOpIndex >= 0) {
+      ops.splice(firstTableOpIndex, 0, rebuildOp);
+    } else {
+      ops.push(rebuildOp);
     }
   }
 
@@ -1139,9 +1435,12 @@ export async function generateDiff(
   for (const model of tableModels) {
     if (dbTableIdentities.has(identityName(model.tableName))) {
       const dbColumns = await introspectTable(model.tableName);
-      generateColumnDiff(model, dbColumns, ops, provider);
-      if (introspectArtifacts) {
-        const artifacts = await introspectArtifacts(model.tableName);
+      const artifacts = introspectArtifacts ? await introspectArtifacts(model.tableName) : undefined;
+      generateColumnDiff(model, dbColumns, ops, provider, {
+        ...(artifacts !== undefined ? { artifacts } : {}),
+        existingTableNames: dbTableIdentities,
+      });
+      if (artifacts) {
         // A new `@unique` column already carries its UNIQUE in the ADD COLUMN
         // statement. Without this, buildIndexDiff saw the constraint missing from
         // the catalog and emitted a second, identically named one, failing on apply.
@@ -1322,6 +1621,10 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
         const constraintName = matchCaptured(op.sql, /ADD\s+CONSTRAINT\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
         if (constraintName) lines.push(`ALTER TABLE ${table} DROP CONSTRAINT ${dialect.quote(constraintName.replace(/""/g, '"'))}`);
       }
+      continue;
+    }
+    if (op.rollbackSql && op.rollbackSql.trim()) {
+      lines.push(op.rollbackSql.trim());
       continue;
     }
     if (op.sql && !op.sql.trim().startsWith('--')) {
