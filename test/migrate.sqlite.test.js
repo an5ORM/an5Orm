@@ -219,20 +219,23 @@ view ActiveWidget {
     assert.match(status2, /Applied migrations: 2/);
     assert.match(status2, /Pending migrations: 0/);
 
-    // 3. Roll back latest migration (reverts columns, indexes, and view to v1)
-    const rollbackPreview = runMigrate('rollback', '--preview', '1');
+    // 3. Roll back latest migration with --to (reverts columns, indexes, and view to v1)
+    const migrationFiles = fs.readdirSync(path.join(workDir, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
+    assert.equal(migrationFiles.length, 2);
+
+    const rollbackPreview = runMigrate('rollback', '--preview', '--to', migrationFiles[1]);
     assert.match(rollbackPreview, /DROP INDEX \[UQ_widgets_code\]/);
     assert.match(rollbackPreview, /DROP COLUMN \[bio\]/);
 
-    const rollback1 = runMigrate('rollback', '1');
+    const rollback1 = runMigrate('rollback', '--to', migrationFiles[1]);
     assert.match(rollback1, /Rolled back /);
 
     const statusAfterRollback1 = runMigrate('status');
     assert.match(statusAfterRollback1, /Applied migrations: 1/);
     assert.match(statusAfterRollback1, /Pending migrations: 1/);
 
-    // 4. Roll back the initial migration completely
-    const rollback2 = runMigrate('rollback', '1');
+    // 4. Roll back the initial migration completely using --to
+    const rollback2 = runMigrate('rollback', '--to', migrationFiles[0]);
     assert.match(rollback2, /Rolled back /);
 
     const statusEmpty = runMigrate('status');

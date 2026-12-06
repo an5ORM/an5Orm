@@ -335,6 +335,24 @@ function tableIdentityName(raw, defaultSchema) {
     }
     return cleaned.join('.');
 }
+function tableSchemaPrefix(rawTable) {
+    const parts = rawTable.replace(/[\[\]"`]/g, '').split('.').filter(Boolean);
+    return parts.length >= 2 ? parts[parts.length - 2] : undefined;
+}
+function dropIndexSql(tableName, indexName, provider) {
+    const dialect = (0, dialect_1.dialectFor)(provider);
+    if (provider === 'postgres') {
+        const schema = tableSchemaPrefix(tableName);
+        const qualifiedIndex = schema
+            ? `${dialect.quote(schema)}.${dialect.quote(indexName)}`
+            : dialect.quote(indexName);
+        return `DROP INDEX ${qualifiedIndex}`;
+    }
+    if (provider === 'sqlite') {
+        return `DROP INDEX ${dialect.quote(indexName)}`;
+    }
+    return `DROP INDEX ${dialect.quote(indexName)} ON ${quoteTableName(tableName, provider)}`;
+}
 function matchCaptured(sql, pattern) {
     if (!sql)
         return null;
@@ -798,9 +816,7 @@ function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_
                 type: 'DROP_INDEX',
                 table: model.tableName,
                 details: 'Index not in schema',
-                sql: provider === 'postgres' || provider === 'sqlite'
-                    ? `-- DROP INDEX ${dialect.quote(name)}`
-                    : `-- DROP INDEX ${dialect.quote(name)} ON ${quoteTableName(model.tableName, provider)}`,
+                sql: `-- ${dropIndexSql(model.tableName, name, provider)}`,
             });
         }
     }
@@ -1097,9 +1113,7 @@ function buildDownMigrationSql(ops, provider = field_types_1.DEFAULT_PROVIDER) {
             const indexName = matchCaptured(op.sql, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
             if (indexName) {
                 const unescaped = indexName.replace(/""/g, '"').replace(/``/g, '`');
-                lines.push(provider === 'postgres' || provider === 'sqlite'
-                    ? `DROP INDEX ${dialect.quote(unescaped)}`
-                    : `DROP INDEX ${dialect.quote(unescaped)} ON ${table}`);
+                lines.push(dropIndexSql(op.table, unescaped, provider));
             }
             continue;
         }

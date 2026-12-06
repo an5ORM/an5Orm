@@ -71,20 +71,25 @@ async function main() {
 
   const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.toLowerCase();
   const schema = `an5_migrate_${suffix}`;
+  const extraSchema = `an5_migrate_extra_${suffix}`;
   const connectionString = scopedConnectionString(POSTGRES_URL, schema);
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-postgres-migrate-'));
   const migrationsDir = path.join(workspace, 'migrations');
   const schemaDir = path.join(workspace, 'schema');
   const tableName = `pgmigrateprobe_${suffix}`;
   const concurrentTableName = `pgmigrateprobe_concurrent_${suffix}`;
+  const idxWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-postgres-idx-'));
   const setup = new An5Adapter({ connectionString: POSTGRES_URL });
   let database;
   let schemaCreated = false;
+  let extraSchemaCreated = false;
 
   try {
     await setup.$connect();
     await setup._executeRaw(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
+    await setup._executeRaw(`CREATE SCHEMA "${extraSchema}"`);
+    extraSchemaCreated = true;
 
     fs.mkdirSync(migrationsDir, { recursive: true });
     fs.mkdirSync(schemaDir, { recursive: true });
@@ -138,15 +143,84 @@ async function main() {
     );
     assert.deepStrictEqual(appliedRows.map(row => row.id), [...generated, concurrentId].sort());
 
-    runMigrationCli(workspace, connectionString, 'rollback', '2');
+    runMigrationCli(workspace, connectionString, 'rollback', '--to', generated[0]);
     assert.strictEqual(await exists(database, tableName), false);
     assert.strictEqual(await exists(database, concurrentTableName), false);
+
+    // Mapped + advanced index metadata & schema-qualified index rollback (live PostgreSQL).
+    const idxTable = `pgidx_${suffix}`;
+    const extraTable = `pgextra_${suffix}`;
+    const uqName = `uq_${idxTable}_email`;
+    const ixName = `ix_${idxTable}_score`;
+    const extraIxName = `ix_${extraTable}_score`;
+    fs.mkdirSync(path.join(idxWorkspace, 'migrations'), { recursive: true });
+    fs.mkdirSync(path.join(idxWorkspace, 'schema'), { recursive: true });
+    fs.writeFileSync(path.join(idxWorkspace, 'an5Orm.config.js'), 'module.exports = { schemaDir: "schema" };\n');
+    const writeIdxSchema = (withMeta) => fs.writeFileSync(path.join(idxWorkspace, 'schema', 'Indexed.an5'), [
+      'model PgLiveIndexed {',
+      '  id    INTEGER       @id',
+      withMeta ? `  email VARCHAR(255)  @unique(map: "${uqName}")` : '  email VARCHAR(255)',
+      '  score INTEGER       @default(0)',
+      '  note  VARCHAR(255)?',
+      `  @@map("${idxTable}")`,
+      ...(withMeta ? [`  @@index([score], map: "${ixName}", include: [note], filter: "score IS NOT NULL")`] : []),
+      '}',
+      '',
+      'model PgExtraSchemaIndexed {',
+      '  id    INTEGER @id',
+      '  score INTEGER @default(0)',
+      `  @@map("${extraTable}")`,
+      `  @@schema("${extraSchema}")`,
+      ...(withMeta ? [`  @@index([score], map: "${extraIxName}")`] : []),
+      '}',
+      '',
+    ].join('\n'));
+    const idxFiles = () => fs.readdirSync(path.join(idxWorkspace, 'migrations')).filter(f => f.endsWith('.sql')).sort();
+    const pgArtifacts = async (targetSchema, targetTable) => {
+      const idxRows = await setup.$queryRawUnsafe(`
+        SELECT idx.relname AS name
+        FROM pg_class tbl
+        JOIN pg_namespace n ON n.oid = tbl.relnamespace
+        JOIN pg_index pi ON pi.indrelid = tbl.oid
+        JOIN pg_class idx ON idx.oid = pi.indexrelid
+        WHERE n.nspname = @p_0 AND tbl.relname = @p_1 AND NOT pi.indisprimary
+      `, targetSchema, targetTable);
+      return idxRows.map(r => r.name).sort();
+    };
+
+    writeIdxSchema(false);
+    runMigrationCli(idxWorkspace, connectionString, 'generate');
+    assert.strictEqual(idxFiles().length, 1);
+    runMigrationCli(idxWorkspace, connectionString, 'apply');
+    assert.deepStrictEqual(await pgArtifacts(schema, idxTable), []);
+    assert.deepStrictEqual(await pgArtifacts(extraSchema, extraTable), []);
+
+    writeIdxSchema(true);
+    runMigrationCli(idxWorkspace, connectionString, 'generate');
+    assert.strictEqual(idxFiles().length, 2);
+    const secondIdxSql = fs.readFileSync(path.join(idxWorkspace, 'migrations', idxFiles()[1]), 'utf8');
+    assert.match(secondIdxSql, new RegExp(`CONSTRAINT "${uqName}" UNIQUE`));
+    assert.match(secondIdxSql, new RegExp(`CREATE INDEX "${ixName}" ON "${idxTable}" \\("score"\\) INCLUDE \\("note"\\) WHERE score IS NOT NULL`));
+    assert.match(secondIdxSql, new RegExp(`DROP INDEX "${ixName}"`));
+    assert.match(secondIdxSql, new RegExp(`DROP INDEX "${extraSchema}"\\."${extraIxName}"`));
+    assert.match(secondIdxSql, new RegExp(`DROP CONSTRAINT "${uqName}"`));
+
+    runMigrationCli(idxWorkspace, connectionString, 'apply');
+    assert.deepStrictEqual(await pgArtifacts(schema, idxTable), [ixName, uqName].sort());
+    assert.deepStrictEqual(await pgArtifacts(extraSchema, extraTable), [extraIxName]);
+    assert.match(runMigrationCli(idxWorkspace, connectionString, 'diff'), /Schema is in sync with database/);
+
+    runMigrationCli(idxWorkspace, connectionString, 'rollback', '1');
+    assert.deepStrictEqual(await pgArtifacts(schema, idxTable), []);
+    assert.deepStrictEqual(await pgArtifacts(extraSchema, extraTable), []);
     console.log('PostgreSQL migration integration passed');
   } finally {
     if (database) await database.$disconnect();
+    if (extraSchemaCreated) await setup._executeRaw(`DROP SCHEMA "${extraSchema}" CASCADE`).catch(() => {});
     if (schemaCreated) await setup._executeRaw(`DROP SCHEMA "${schema}" CASCADE`);
     await setup.$disconnect();
     fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(idxWorkspace, { recursive: true, force: true });
   }
 }
 

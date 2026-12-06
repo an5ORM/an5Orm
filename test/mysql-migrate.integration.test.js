@@ -180,7 +180,9 @@ async function main() {
     assert.match(status1, /Applied migrations: 1/);
     assert.match(status1, /Pending migrations: 0/);
 
-    // 2. Evolve schema: widen/narrow column, add @unique column, add index, add view
+    // 2. Evolve schema: widen/narrow column, add @unique column, add mapped @unique + @@index, add view
+    const mappedUq = `uq_${tableName}_tag`;
+    const mappedIx = `ix_${tableName}_code`;
     fs.writeFileSync(path.join(schemaDir, 'Probe.an5'), [
       'model MyMigrateProbe {',
       '  id     INT          @id @default(autoincrement())',
@@ -189,9 +191,10 @@ async function main() {
       '  active BOOLEAN      @default(true)',
       '  price  DECIMAL(10, 2) @default(0)',
       '  code   VARCHAR(32)? @unique',
+      `  tag    VARCHAR(32)? @unique(map: "${mappedUq}")`,
       `  @@map("${tableName}")`,
       '  @@index([label])',
-      '  @@index([code])',
+      `  @@index([code], map: "${mappedIx}")`,
       '}',
       '',
       'view MyMigrateView {',
@@ -215,9 +218,13 @@ async function main() {
     const secondFile = generated2[1];
     assert.ok(secondFile);
     assert.notStrictEqual(secondFile, generated1[0]);
+    const secondSql = fs.readFileSync(path.join(migrationsDir, secondFile), 'utf8');
+    assert.match(secondSql, new RegExp(`ADD CONSTRAINT \`${mappedUq}\` UNIQUE \\(\`tag\`\\)`));
+    assert.match(secondSql, new RegExp(`CREATE INDEX \`${mappedIx}\` ON \`${tableName}\` \\(\`code\`\\)`));
 
     runMigrationCli(workspace, connectionString, 'apply');
     assert.strictEqual(await viewExists(database, viewName), true);
+    assert.match(runMigrationCli(workspace, connectionString, 'diff'), /Schema is in sync with database/);
 
     const status2 = runMigrationCli(workspace, connectionString, 'status');
     assert.match(status2, /Applied migrations: 2/);
@@ -225,6 +232,8 @@ async function main() {
     // 3. Roll back step 2 (drops view, index, unique constraint via DROP INDEX, column, and restores MODIFY COLUMN)
     const rollbackPreview = runMigrationCli(workspace, connectionString, 'rollback', '--preview', '1');
     assert.match(rollbackPreview, new RegExp(`DROP VIEW IF EXISTS \`${viewName}\``));
+    assert.match(rollbackPreview, new RegExp(`DROP INDEX \`${mappedIx}\` ON \`${tableName}\``));
+    assert.match(rollbackPreview, new RegExp(`ALTER TABLE \`${tableName}\` DROP INDEX \`${mappedUq}\``));
     assert.match(rollbackPreview, new RegExp(`ALTER TABLE \`${tableName}\` DROP INDEX \`UQ_${tableName}_code\``));
     assert.match(rollbackPreview, new RegExp(`ALTER TABLE \`${tableName}\` MODIFY COLUMN \`label\` VARCHAR\\(100\\) NULL`));
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- **PostgreSQL schema-qualified index rollback and migration-table exclusion in `db:migrate`** — `buildDownMigrationSql()` and `buildIndexDiff()` now qualify `DROP INDEX` with the table's schema on PostgreSQL (e.g., `DROP INDEX "analytics"."ix_events_score"` for `@@schema("analytics")`), preventing rollbacks and stale-index comments from targeting `search_path` instead of the index's schema. `getExistingTables()` in `migrate.ts` now also excludes `_an5_migrations` (plus `pg_toast%`/`pg_temp_%`) on PostgreSQL and SQL Server so `db:migrate diff` stays in sync after migrations are applied.
+
+### Added
+- **PostgreSQL migration unit suite (`test/migrate.postgres.test.js`) and expanded multi-DB migration coverage** — added dedicated unit tests for PostgreSQL dollar-quoted/identifier statement splitting, catalog type normalization, schema-qualified index/constraint rollback SQL, and `ALTER COLUMN` preflight/rollback generation; added `rollback --to` end-to-end assertions to `test/migrate.sqlite.test.js`; and expanded `test/postgres-migrate.integration.test.js` and `test/mysql-migrate.integration.test.js` with live mapped/advanced index apply/sync/rollback scenarios.
+
 ### Added
 - **`db:pull` for MySQL** — introspect MySQL / MariaDB `information_schema` tables, columns (`tinyint(1)` as `BOOLEAN`, `BIT(n)`, `DECIMAL(p,s)`, `DATETIME(n)`/`TIMESTAMP(n)`/`TIME(n)`, `ENUM`/`SET`, and `AUTO_INCREMENT`), defaults (including unquoted string defaults, empty strings, `uuid()`, `CURRENT_TIMESTAMP`, and `b'1'`/`b'0'` bit literals), unique constraints and indexes (preserving `map:` names), and views into `.an5` files. `pullProviderError()` now allows `mysql` alongside `mssql`, `postgres`, and `sqlite`, and `db:migrate diff` reports pulled MySQL schemas in sync.
 - **`db:migrate` for MySQL** — `db:migrate` (`diff`, `generate`, `apply`, `rollback`, `status`) now supports MySQL alongside SQL Server, PostgreSQL, and SQLite. It introspects `information_schema` tables, columns (`TINYINT(1)`/`BOOLEAN`, `DECIMAL(p,s)`, `DATETIME(n)`, `ENUM`/`SET`), indexes, unique constraints, and views; generates MySQL `MODIFY COLUMN` alter/rollback statements, `DROP INDEX ... ON ...`, `ALTER TABLE ... DROP INDEX ...` unique constraint rollbacks, and `;`-delimited batches executed statement-by-statement; and coordinates concurrent runs with database-scoped `GET_LOCK`/`RELEASE_LOCK`.

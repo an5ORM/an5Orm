@@ -304,6 +304,9 @@ async function getExistingTables(): Promise<string[]> {
       SELECT schemaname || '.' || tablename AS name
       FROM pg_tables
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+        AND schemaname NOT LIKE 'pg_toast%'
+        AND schemaname NOT LIKE 'pg_temp_%'
+        AND tablename <> '_an5_migrations'
       ORDER BY schemaname, tablename
     `);
     return rows.map(row => row.name);
@@ -328,6 +331,7 @@ async function getExistingTables(): Promise<string[]> {
       END AS name
     FROM sys.tables
     WHERE is_ms_shipped = 0
+      AND name <> '_an5_migrations'
     ORDER BY SCHEMA_NAME(schema_id), name
   `);
   return rows.map(r => r.name);
