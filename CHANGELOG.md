@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **`db:pull` for MySQL** — introspect MySQL / MariaDB `information_schema` tables, columns (`tinyint(1)` as `BOOLEAN`, `BIT(n)`, `DECIMAL(p,s)`, `DATETIME(n)`/`TIMESTAMP(n)`/`TIME(n)`, `ENUM`/`SET`, and `AUTO_INCREMENT`), defaults (including unquoted string defaults, empty strings, `uuid()`, `CURRENT_TIMESTAMP`, and `b'1'`/`b'0'` bit literals), unique constraints and indexes (preserving `map:` names), and views into `.an5` files. `pullProviderError()` now allows `mysql` alongside `mssql`, `postgres`, and `sqlite`, and `db:migrate diff` reports pulled MySQL schemas in sync.
 - **`db:migrate` for MySQL** — `db:migrate` (`diff`, `generate`, `apply`, `rollback`, `status`) now supports MySQL alongside SQL Server, PostgreSQL, and SQLite. It introspects `information_schema` tables, columns (`TINYINT(1)`/`BOOLEAN`, `DECIMAL(p,s)`, `DATETIME(n)`, `ENUM`/`SET`), indexes, unique constraints, and views; generates MySQL `MODIFY COLUMN` alter/rollback statements, `DROP INDEX ... ON ...`, `ALTER TABLE ... DROP INDEX ...` unique constraint rollbacks, and `;`-delimited batches executed statement-by-statement; and coordinates concurrent runs with database-scoped `GET_LOCK`/`RELEASE_LOCK`.
 
 ### Fixed

@@ -5,7 +5,7 @@ import { PROVIDER_LABELS, Provider } from './generator/src/field-types';
  *
  * `db:push` is not among them: it goes through the dialect layer in
  * `./generator/src/dialect`, so it writes the DDL each provider understands.
- * `db:pull` is not either: it reads the SQL Server, PostgreSQL, and SQLite
+ * `db:pull` is not either: it reads the SQL Server, PostgreSQL, MySQL, and SQLite
  * catalogs and is gated by `pullProviderError()` below. `db:cleanup` is the one
  * that still emits T-SQL against `sys.*`; running it against another database fails on the first
  * catalog query with a driver error that says nothing about the real problem, or
@@ -24,9 +24,9 @@ export const SQL_SERVER_ONLY_COMMANDS: Record<string, string> = {
  * Why `db:pull` cannot run against this provider, or null when it can.
  */
 export function pullProviderError(provider: Provider, command = 'db:pull'): string | null {
-  if (provider === 'mssql' || provider === 'postgres' || provider === 'sqlite') return null;
+  if (provider === 'mssql' || provider === 'postgres' || provider === 'mysql' || provider === 'sqlite') return null;
   return (
-    `❌ ${command} currently supports SQL Server, PostgreSQL, and SQLite, but the connection string selects ` +
+    `❌ ${command} currently supports SQL Server, PostgreSQL, MySQL, and SQLite, but the connection string selects ` +
     `${PROVIDER_LABELS[provider]}.\n` +
     `   ${command} reads database catalog metadata to write schema files, and ` +
     `${PROVIDER_LABELS[provider]} catalog introspection is not supported yet.`

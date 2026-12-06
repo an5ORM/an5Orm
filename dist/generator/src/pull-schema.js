@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.sqlServerTypeForColumn = sqlServerTypeForColumn;
 exports.sqliteTypeForColumn = sqliteTypeForColumn;
 exports.postgresTypeForColumn = postgresTypeForColumn;
+exports.mysqlTypeForColumn = mysqlTypeForColumn;
 exports.columnTypeForProvider = columnTypeForProvider;
 exports.isPostgresSequenceDefault = isPostgresSequenceDefault;
 exports.stripPostgresTypeCast = stripPostgresTypeCast;
@@ -14,7 +15,7 @@ exports.buildViewBlock = buildViewBlock;
 /**
  * Pure helpers for `db:pull`.
  *
- * Reading the SQL Server, PostgreSQL, and SQLite catalogs and writing schema files
+ * Reading the SQL Server, PostgreSQL, MySQL, and SQLite catalogs and writing schema files
  * lives in `pull.ts`, which starts a connection as soon as it is imported. The
  * decisions it makes about the text — which block to replace, how a column maps to
  * a provider field type, how a view becomes a `view` block — are here so they can
@@ -193,12 +194,68 @@ function postgresTypeForColumn(col) {
     }
     return 'TEXT';
 }
+/**
+ * The schema type of an introspected MySQL / MariaDB column.
+ *
+ * Maps `information_schema.columns` descriptors (`DATA_TYPE`, `COLUMN_TYPE`,
+ * lengths, precision, scale, and `DATETIME_PRECISION`) to
+ * `PROVIDER_FIELD_TYPES.mysql` names so pulled schemas validate cleanly and
+ * match `db:migrate diff` (`BOOLEAN` for `tinyint(1)`, `DECIMAL(p,s)`,
+ * `DATETIME(n)`, `ENUM(...)` / `SET(...)`).
+ */
+function mysqlTypeForColumn(col) {
+    const dt = (col.dataType || '').trim().toLowerCase();
+    const rawColumnType = (col.columnType || '').trim();
+    const normalizedColumnType = rawColumnType.replace(/\s*,\s*/g, ',');
+    if (dt === 'tinyint') {
+        return /^tinyint\(1\)(?:\b|$)/i.test(rawColumnType) ? 'BOOLEAN' : 'TINYINT';
+    }
+    if (dt === 'bit') {
+        const upperBit = normalizedColumnType.toUpperCase();
+        return /^BIT\(\d+\)$/.test(upperBit) && upperBit !== 'BIT(1)' ? upperBit : 'BIT';
+    }
+    if (dt === 'enum' || dt === 'set') {
+        const prefix = dt.toUpperCase();
+        if (/^(?:enum|set)\s*\(/i.test(normalizedColumnType)) {
+            return normalizedColumnType.replace(/^(?:enum|set)\s*\(/i, `${prefix}(`);
+        }
+        return prefix;
+    }
+    if (dt === 'varchar' ||
+        dt === 'char' ||
+        dt === 'nvarchar' ||
+        dt === 'nchar' ||
+        dt === 'varbinary' ||
+        dt === 'binary') {
+        const prefix = dt.toUpperCase();
+        return col.maxLength != null && col.maxLength > 0 ? `${prefix}(${col.maxLength})` : prefix;
+    }
+    if (dt === 'decimal' || dt === 'numeric' || dt === 'fixed') {
+        const prefix = dt.toUpperCase();
+        return col.precision != null && col.precision > 0 && col.scale != null
+            ? `${prefix}(${col.precision},${col.scale})`
+            : prefix;
+    }
+    if (dt === 'datetime' || dt === 'timestamp' || dt === 'time') {
+        const prefix = dt.toUpperCase();
+        return col.datetimePrecision != null && col.datetimePrecision > 0
+            ? `${prefix}(${col.datetimePrecision})`
+            : prefix;
+    }
+    const dtUpper = dt.toUpperCase().replace(/\s+/g, ' ');
+    if (dtUpper && Object.prototype.hasOwnProperty.call(field_types_1.PROVIDER_FIELD_TYPES.mysql, dtUpper)) {
+        return dtUpper;
+    }
+    return 'TEXT';
+}
 /** Maps a pulled column descriptor to the schema type for the given provider. */
 function columnTypeForProvider(col, provider = 'mssql') {
     if (provider === 'sqlite')
         return sqliteTypeForColumn(col);
     if (provider === 'postgres')
         return postgresTypeForColumn(col);
+    if (provider === 'mysql')
+        return mysqlTypeForColumn(col);
     return sqlServerTypeForColumn(col);
 }
 const POSTGRES_SEQUENCE_TYPES = new Set([
@@ -259,6 +316,7 @@ const NUMERIC_DEFAULT_TYPES = new Set([
     'int2',
     'int4',
     'int8',
+    'mediumint',
     'float',
     'real',
     'double',
@@ -268,6 +326,8 @@ const NUMERIC_DEFAULT_TYPES = new Set([
     'tinyint',
     'decimal',
     'numeric',
+    'fixed',
+    'year',
     'smallserial',
     'serial',
     'bigserial',
@@ -276,25 +336,38 @@ const STRING_DEFAULT_TYPES = new Set([
     'nvarchar',
     'varchar',
     'character varying',
+    'tinytext',
     'text',
+    'mediumtext',
+    'longtext',
     'char',
     'character',
     'nchar',
     'bpchar',
+    'enum',
+    'set',
 ]);
+function stripMysqlDefaultExpression(raw) {
+    let current = raw.trim();
+    while (current.startsWith('(') && current.endsWith(')')) {
+        current = current.slice(1, -1).trim();
+    }
+    return current.replace(/^_[A-Za-z0-9_]+(?=')/, '');
+}
 /** Formats the `@default(...)` attribute for an introspected column. */
 function defaultAttributeForColumn(input) {
     const provider = input.provider ?? 'mssql';
     if (input.isIdentity || (provider === 'postgres' && isPostgresSequenceDefault(input.defaultValue, input.dataType))) {
         return { isAutoIncrement: true, attribute: '@default(autoincrement())' };
     }
-    if (!input.defaultValue) {
+    if (input.defaultValue === null || input.defaultValue === undefined || (provider !== 'mysql' && input.defaultValue === '')) {
         return { isAutoIncrement: false, attribute: '' };
     }
     const lowerDefault = String(input.defaultValue).toLowerCase();
     if (lowerDefault.includes('newid()') ||
         lowerDefault.includes('gen_random_uuid()') ||
-        lowerDefault.includes('uuid_generate_v4()')) {
+        lowerDefault.includes('uuid_generate_v4()') ||
+        (provider === 'mysql' && /(?:^|\W)uuid\s*\(\)/.test(lowerDefault))) {
         return { isAutoIncrement: false, attribute: '@default(uuid())' };
     }
     if (lowerDefault.includes('getdate()') ||
@@ -306,13 +379,16 @@ function defaultAttributeForColumn(input) {
     }
     const cleaned = provider === 'postgres'
         ? stripPostgresTypeCast(String(input.defaultValue))
-        : String(input.defaultValue).trim().replace(/^\(+(.*?)\)+$/, '$1').trim();
+        : provider === 'mysql'
+            ? stripMysqlDefaultExpression(String(input.defaultValue))
+            : String(input.defaultValue).trim().replace(/^\(+(.*?)\)+$/, '$1').trim();
     const baseDt = input.dataType.toLowerCase().replace(/\(.*\)$/, '').trim();
-    if (baseDt === 'bit' || baseDt === 'boolean' || baseDt === 'bool') {
-        if (cleaned === '1' || cleaned.toLowerCase() === 'true') {
+    const isMysqlBoolean = provider === 'mysql' && baseDt === 'tinyint' && /^tinyint\(1\)(?:\b|$)/i.test((input.columnType ?? '').trim());
+    if (baseDt === 'bit' || baseDt === 'boolean' || baseDt === 'bool' || isMysqlBoolean) {
+        if (cleaned === '1' || cleaned.toLowerCase() === 'true' || (provider === 'mysql' && /^b'1'$/i.test(cleaned))) {
             return { isAutoIncrement: false, attribute: '@default(true)' };
         }
-        if (cleaned === '0' || cleaned.toLowerCase() === 'false') {
+        if (cleaned === '0' || cleaned.toLowerCase() === 'false' || (provider === 'mysql' && /^b'0'$/i.test(cleaned))) {
             return { isAutoIncrement: false, attribute: '@default(false)' };
         }
     }
@@ -322,6 +398,19 @@ function defaultAttributeForColumn(input) {
         }
     }
     else if (STRING_DEFAULT_TYPES.has(baseDt)) {
+        if (provider === 'mysql') {
+            const isGeneratedExpr = /\bdefault_generated\b/i.test(input.extra ?? '');
+            if (isGeneratedExpr) {
+                if (cleaned.startsWith("'") && cleaned.endsWith("'")) {
+                    const val = cleaned.slice(1, -1).replace(/''/g, "'").replace(/\\'/g, "'").replace(/"/g, '\\"');
+                    return { isAutoIncrement: false, attribute: `@default("${val}")` };
+                }
+                return { isAutoIncrement: false, attribute: '' };
+            }
+            // MySQL information_schema stores plain string defaults unquoted (including '' for DEFAULT '').
+            const val = String(input.defaultValue).replace(/"/g, '\\"');
+            return { isAutoIncrement: false, attribute: `@default("${val}")` };
+        }
         if (cleaned.startsWith("'") && cleaned.endsWith("'")) {
             const val = cleaned.slice(1, -1).replace(/''/g, "'").replace(/"/g, '\\"');
             return { isAutoIncrement: false, attribute: `@default("${val}")` };

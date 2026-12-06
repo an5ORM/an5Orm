@@ -51,6 +51,7 @@ async function pull() {
     const db = await getDb();
     const isSqlite = provider === "sqlite";
     const isPostgres = provider === "postgres";
+    const isMysql = provider === "mysql";
     const dialect = (0, dialect_1.dialectFor)(provider);
     const sqliteDialect = (0, dialect_1.dialectFor)("sqlite");
     let defaultSchema = provider === "mssql" ? "dbo" : "";
@@ -58,9 +59,17 @@ async function pull() {
         const pgSchemaRows = await db.$queryRawUnsafe("SELECT current_schema() AS name");
         defaultSchema = pgSchemaRows[0]?.name || "public";
     }
+    else if (isMysql) {
+        const mysqlDbRows = await db.$queryRawUnsafe("SELECT DATABASE() AS `name`");
+        const dbName = mysqlDbRows[0]?.name;
+        if (!dbName) {
+            throw new Error("MySQL connection string must select a default database.");
+        }
+        defaultSchema = dbName;
+    }
     // Safely detect if the SQL Server catalog supports native VECTOR metadata columns
     let hasVectorCatalog = false;
-    if (!isSqlite && !isPostgres) {
+    if (!isSqlite && !isPostgres && !isMysql) {
         try {
             const vecCheck = await db.$queryRawUnsafe(`SELECT COL_LENGTH('sys.columns', 'vector_dimensions') AS hasVec`);
             hasVectorCatalog = !!(vecCheck?.[0]?.hasVec);
@@ -72,6 +81,16 @@ async function pull() {
     const vectorColumnSelect = hasVectorCatalog
         ? ",\n          c.vector_dimensions AS vectorDimensions,\n          c.vector_base_type_desc AS vectorBaseType"
         : "";
+    const normalizeMysqlColumn = (row) => ({
+        ...row,
+        maxLength: row.maxLength !== null && row.maxLength !== undefined ? Number(row.maxLength) : 0,
+        precision: row.precision !== null && row.precision !== undefined ? Number(row.precision) : 0,
+        scale: row.scale !== null && row.scale !== undefined ? Number(row.scale) : 0,
+        datetimePrecision: row.datetimePrecision !== null && row.datetimePrecision !== undefined ? Number(row.datetimePrecision) : null,
+        isNullable: Number(row.isNullable) === 1 || row.isNullable === true,
+        isPrimaryKey: Number(row.isPrimaryKey) === 1 || row.isPrimaryKey === true,
+        isIdentity: Number(row.isIdentity) === 1 || row.isIdentity === true,
+    });
     const tables = isSqlite
         ? (await db.$queryRawUnsafe(`
         SELECT name AS tableName, sql AS tableSql
@@ -93,13 +112,24 @@ async function pull() {
             AND t.tablename <> '_an5_migrations'
           ORDER BY (t.schemaname = current_schema()) DESC, t.schemaname, t.tablename
         `)
-            : await db.$queryRawUnsafe(`
-          SELECT s.name AS schemaName, t.name AS tableName
-          FROM sys.tables t
-          JOIN sys.schemas s ON t.schema_id = s.schema_id
-          WHERE t.is_ms_shipped = 0
-          ORDER BY t.name
-        `);
+            : isMysql
+                ? await db.$queryRawUnsafe(`
+            SELECT
+              table_schema AS \`schemaName\`,
+              table_name AS \`tableName\`
+            FROM information_schema.tables
+            WHERE table_schema = DATABASE()
+              AND table_type = 'BASE TABLE'
+              AND table_name <> '_an5_migrations'
+            ORDER BY table_name
+          `)
+                : await db.$queryRawUnsafe(`
+            SELECT s.name AS schemaName, t.name AS tableName
+            FROM sys.tables t
+            JOIN sys.schemas s ON t.schema_id = s.schema_id
+            WHERE t.is_ms_shipped = 0
+            ORDER BY t.name
+          `);
     // Load existing schema files
     const fileContents = {};
     const modelToFileMap = {}; // modelName -> fileName
@@ -215,29 +245,48 @@ async function pull() {
             WHERE c.table_schema = @p_0 AND c.table_name = @p_1
             ORDER BY c.ordinal_position
           `, schemaName, tableName)
-                : await db.$queryRawUnsafe(`
-            SELECT
-                c.name AS columnName,
-                ty.name AS dataType,
-                c.max_length AS maxLength,
-                c.precision AS precision,
-                c.scale AS scale,
-                c.is_nullable AS isNullable,
-                c.is_identity AS isIdentity,
-                pk.is_primary_key AS isPrimaryKey,
-                d.definition AS defaultValue${vectorColumnSelect}
-            FROM sys.columns c
-            JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-            LEFT JOIN (
-                SELECT ic.object_id, ic.column_id, i.is_primary_key
-                FROM sys.index_columns ic
-                JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-                WHERE i.is_primary_key = 1
-            ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
-            LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
-            WHERE c.object_id = OBJECT_ID(@p_0)
-            ORDER BY c.column_id
-          `, tableName);
+                : isMysql
+                    ? (await db.$queryRawUnsafe(`
+              SELECT
+                c.COLUMN_NAME AS \`columnName\`,
+                c.DATA_TYPE AS \`dataType\`,
+                c.COLUMN_TYPE AS \`columnType\`,
+                c.CHARACTER_MAXIMUM_LENGTH AS \`maxLength\`,
+                c.NUMERIC_PRECISION AS \`precision\`,
+                c.NUMERIC_SCALE AS \`scale\`,
+                c.DATETIME_PRECISION AS \`datetimePrecision\`,
+                (c.IS_NULLABLE = 'YES') AS \`isNullable\`,
+                (c.COLUMN_KEY = 'PRI') AS \`isPrimaryKey\`,
+                (LOWER(c.EXTRA) LIKE '%auto_increment%') AS \`isIdentity\`,
+                c.COLUMN_DEFAULT AS \`defaultValue\`,
+                c.EXTRA AS \`extra\`
+              FROM information_schema.columns c
+              WHERE c.table_schema = @p_0 AND c.table_name = @p_1
+              ORDER BY c.ORDINAL_POSITION
+            `, schemaName, tableName)).map(normalizeMysqlColumn)
+                    : await db.$queryRawUnsafe(`
+              SELECT
+                  c.name AS columnName,
+                  ty.name AS dataType,
+                  c.max_length AS maxLength,
+                  c.precision AS precision,
+                  c.scale AS scale,
+                  c.is_nullable AS isNullable,
+                  c.is_identity AS isIdentity,
+                  pk.is_primary_key AS isPrimaryKey,
+                  d.definition AS defaultValue${vectorColumnSelect}
+              FROM sys.columns c
+              JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+              LEFT JOIN (
+                  SELECT ic.object_id, ic.column_id, i.is_primary_key
+                  FROM sys.index_columns ic
+                  JOIN sys.indexes i ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                  WHERE i.is_primary_key = 1
+              ) pk ON c.object_id = pk.object_id AND c.column_id = pk.column_id
+              LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
+              WHERE c.object_id = OBJECT_ID(@p_0)
+              ORDER BY c.column_id
+            `, tableName);
         // Get indexes
         const indexGroups = {};
         if (isSqlite) {
@@ -286,6 +335,31 @@ async function pull() {
                     indexGroups[idx.indexName] = {
                         isUnique: idx.isUnique === 1 || idx.isUnique === true,
                         isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
+                        columns: [],
+                    };
+                }
+                indexGroups[idx.indexName].columns.push(idx.columnName);
+            }
+        }
+        else if (isMysql) {
+            const indexes = await db.$queryRawUnsafe(`
+        SELECT
+          s.INDEX_NAME AS \`indexName\`,
+          (s.NON_UNIQUE = 0) AS \`isUnique\`,
+          (s.INDEX_NAME = 'PRIMARY') AS \`isPrimaryKey\`,
+          s.COLUMN_NAME AS \`columnName\`,
+          s.SEQ_IN_INDEX AS \`keyOrdinal\`
+        FROM information_schema.statistics s
+        WHERE s.table_schema = @p_0
+          AND s.table_name = @p_1
+          AND s.COLUMN_NAME IS NOT NULL
+        ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX
+      `, schemaName, tableName);
+            for (const idx of indexes) {
+                if (!indexGroups[idx.indexName]) {
+                    indexGroups[idx.indexName] = {
+                        isUnique: Number(idx.isUnique) === 1 || idx.isUnique === true,
+                        isPrimaryKey: Number(idx.isPrimaryKey) === 1 || idx.isPrimaryKey === true,
                         columns: [],
                     };
                 }
@@ -408,6 +482,8 @@ async function pull() {
                 dataType,
                 isIdentity: Boolean(isIdentity),
                 provider,
+                columnType: col.columnType,
+                extra: col.extra,
             });
             const optional = isNullable ? "?" : "";
             let attributes = "";
@@ -503,13 +579,23 @@ async function pull() {
             AND v.schemaname NOT LIKE 'pg_temp_%'
           ORDER BY (v.schemaname = current_schema()) DESC, v.schemaname, v.viewname
         `)
-            : await db.$queryRawUnsafe(`
-          SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
-          FROM sys.views v
-          JOIN sys.schemas s ON v.schema_id = s.schema_id
-          WHERE v.is_ms_shipped = 0
-          ORDER BY s.name, v.name
-        `);
+            : isMysql
+                ? await db.$queryRawUnsafe(`
+            SELECT
+              v.TABLE_SCHEMA AS \`schemaName\`,
+              v.TABLE_NAME AS \`viewName\`,
+              v.VIEW_DEFINITION AS \`definition\`
+            FROM information_schema.views v
+            WHERE v.table_schema = DATABASE()
+            ORDER BY v.TABLE_NAME
+          `)
+                : await db.$queryRawUnsafe(`
+            SELECT s.name AS schemaName, v.name AS viewName, OBJECT_DEFINITION(v.object_id) AS definition
+            FROM sys.views v
+            JOIN sys.schemas s ON v.schema_id = s.schema_id
+            WHERE v.is_ms_shipped = 0
+            ORDER BY s.name, v.name
+          `);
     const generatedViews = {};
     for (const view of views) {
         const { viewName, schemaName, definition } = view;
@@ -549,19 +635,34 @@ async function pull() {
             WHERE c.table_schema = @p_0 AND c.table_name = @p_1
             ORDER BY c.ordinal_position
           `, schemaName, viewName)
-                : await db.$queryRawUnsafe(`
-            SELECT
-                c.name AS columnName,
-                ty.name AS dataType,
-                c.max_length AS maxLength,
-                c.precision AS precision,
-                c.scale AS scale,
-                c.is_nullable AS isNullable${vectorColumnSelect}
-            FROM sys.columns c
-            JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-            WHERE c.object_id = OBJECT_ID(@p_0)
-            ORDER BY c.column_id
-          `, key);
+                : isMysql
+                    ? (await db.$queryRawUnsafe(`
+              SELECT
+                c.COLUMN_NAME AS \`columnName\`,
+                c.DATA_TYPE AS \`dataType\`,
+                c.COLUMN_TYPE AS \`columnType\`,
+                c.CHARACTER_MAXIMUM_LENGTH AS \`maxLength\`,
+                c.NUMERIC_PRECISION AS \`precision\`,
+                c.NUMERIC_SCALE AS \`scale\`,
+                c.DATETIME_PRECISION AS \`datetimePrecision\`,
+                (c.IS_NULLABLE = 'YES') AS \`isNullable\`
+              FROM information_schema.columns c
+              WHERE c.table_schema = @p_0 AND c.table_name = @p_1
+              ORDER BY c.ORDINAL_POSITION
+            `, schemaName, viewName)).map(normalizeMysqlColumn)
+                    : await db.$queryRawUnsafe(`
+              SELECT
+                  c.name AS columnName,
+                  ty.name AS dataType,
+                  c.max_length AS maxLength,
+                  c.precision AS precision,
+                  c.scale AS scale,
+                  c.is_nullable AS isNullable${vectorColumnSelect}
+              FROM sys.columns c
+              JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+              WHERE c.object_id = OBJECT_ID(@p_0)
+              ORDER BY c.column_id
+            `, key);
         const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition, provider, defaultSchema });
         if (block === null) {
             // Without a definition there is nothing to put in `@@sql`, and a view block

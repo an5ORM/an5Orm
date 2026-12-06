@@ -419,7 +419,7 @@ test('SQL Server-only commands list their supported commands', () => {
   // dialect layer and writes each provider's own DDL; db:seed only runs the
   // project's own script and emits no SQL. Both must keep working elsewhere.
   // `db:pull` left the map too: it reads the catalog for SQL Server, PostgreSQL,
-  // and SQLite now, so it asks pullProviderError() instead of being refused
+  // MySQL, and SQLite now, so it asks pullProviderError() instead of being refused
   // everywhere but SQL Server.
   const expected = ['db:cleanup'];
   const listed = Object.keys(SQL_SERVER_ONLY_COMMANDS);
@@ -438,11 +438,12 @@ test('SQL Server-only commands list their supported commands', () => {
   assert.ok('db:seed' in scripts, 'db:seed should still exist');
   assert.equal(SQL_SERVER_ONLY_COMMANDS['db:seed'], undefined, 'db:seed must not be blocked');
   assert.equal(SQL_SERVER_ONLY_COMMANDS['db:push'], undefined, 'db:push is provider aware now');
-  assert.equal(SQL_SERVER_ONLY_COMMANDS['db:pull'], undefined, 'db:pull reads SQL Server, PostgreSQL, and SQLite catalogs now');
+  assert.equal(SQL_SERVER_ONLY_COMMANDS['db:pull'], undefined, 'db:pull reads SQL Server, PostgreSQL, MySQL, and SQLite catalogs now');
 
   // ...and the provider it refuses is decided by pullProviderError instead.
   assert.equal(pullProviderError('mssql', 'db:pull'), null, 'SQL Server is allowed');
   assert.equal(pullProviderError('postgres', 'db:pull'), null, 'PostgreSQL is allowed');
+  assert.equal(pullProviderError('mysql', 'db:pull'), null, 'MySQL is allowed');
   assert.equal(pullProviderError('sqlite', 'db:pull'), null, 'SQLite is allowed');
 });
 
@@ -450,9 +451,9 @@ test('the refusal says which command, which provider and what to do', () => {
   // A plain function, so the message it exists to deliver can finally be asserted.
   assert.equal(sqlServerOnlyError('mssql', 'db:push'), null, 'SQL Server is allowed');
 
-  const pullMessage = pullProviderError('mysql', 'db:pull');
-  assert.match(pullMessage, /db:pull currently supports SQL Server, PostgreSQL, and SQLite/);
-  assert.match(pullMessage, /the connection string selects MySQL/);
+  const pullMessage = pullProviderError('googlesheets', 'db:pull');
+  assert.match(pullMessage, /db:pull currently supports SQL Server, PostgreSQL, MySQL, and SQLite/);
+  assert.match(pullMessage, /the connection string selects Google Sheets/);
   assert.match(pullMessage, /reads database catalog metadata to write schema files/, 'says what the command was going to do');
   assert.match(pullMessage, /catalog introspection is not supported yet/, 'says what to do instead');
 

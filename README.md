@@ -130,9 +130,10 @@ Then run them with `npm run generate`, `npm run db:push`, etc.
 
 ### Migration safety and provider support
 
-`db:pull` supports SQL Server, PostgreSQL, and SQLite: it reads their catalog metadata
+`db:pull` supports SQL Server, PostgreSQL, MySQL, and SQLite: it reads their catalog metadata
 and writes `.an5` tables, indexes, defaults and views (preserving `map:` constraint/index
-names and non-default `@@schema(...)` blocks on named-constraint providers, and restoring
+names and non-default `@@schema(...)` blocks on named-constraint providers, mapping
+MySQL `tinyint(1)` booleans, `ENUM`/`SET`, and precision/default metadata, and restoring
 declared types on SQLite or falling back to SQLite's type-affinity rules). Other
 providers are refused by name before any catalog query runs.
 

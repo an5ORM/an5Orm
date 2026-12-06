@@ -8,6 +8,8 @@ export interface PulledColumn {
     scale: number;
     isNullable: boolean | number;
     datetimePrecision?: number | null;
+    columnType?: string | null;
+    extra?: string | null;
     udtName?: string | null;
     formattedType?: string | null;
     vectorDimensions?: number | null;
@@ -36,6 +38,16 @@ export declare function sqliteTypeForColumn(col: Pick<PulledColumn, 'dataType'>)
  * match `db:migrate diff` (`NUMERIC(p,s)`, `VARCHAR(n)`, `TIMESTAMPTZ`, `VECTOR(n)`).
  */
 export declare function postgresTypeForColumn(col: Pick<PulledColumn, 'dataType' | 'maxLength' | 'precision' | 'scale' | 'datetimePrecision' | 'udtName' | 'formattedType'>): string;
+/**
+ * The schema type of an introspected MySQL / MariaDB column.
+ *
+ * Maps `information_schema.columns` descriptors (`DATA_TYPE`, `COLUMN_TYPE`,
+ * lengths, precision, scale, and `DATETIME_PRECISION`) to
+ * `PROVIDER_FIELD_TYPES.mysql` names so pulled schemas validate cleanly and
+ * match `db:migrate diff` (`BOOLEAN` for `tinyint(1)`, `DECIMAL(p,s)`,
+ * `DATETIME(n)`, `ENUM(...)` / `SET(...)`).
+ */
+export declare function mysqlTypeForColumn(col: Pick<PulledColumn, 'dataType' | 'columnType' | 'maxLength' | 'precision' | 'scale' | 'datetimePrecision'>): string;
 /** Maps a pulled column descriptor to the schema type for the given provider. */
 export declare function columnTypeForProvider(col: PulledColumn, provider?: Provider): string;
 /** True when a PostgreSQL default is a `nextval(...)` sequence for an integer column (`SERIAL`). */
@@ -48,6 +60,8 @@ export declare function defaultAttributeForColumn(input: {
     dataType: string;
     isIdentity?: boolean;
     provider?: Provider;
+    columnType?: string | null;
+    extra?: string | null;
 }): {
     isAutoIncrement: boolean;
     attribute: string;
