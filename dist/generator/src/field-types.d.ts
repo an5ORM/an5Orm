@@ -3,9 +3,8 @@ export type Provider = 'mssql' | 'postgres' | 'mysql' | 'sqlite' | 'googlesheets
 export declare const PROVIDERS: readonly Provider[];
 /**
  * SQL Server is the default provider and the fallback when there is no connection
- * string. `db:migrate` supports SQL Server, PostgreSQL, MySQL, and SQLite;
- * `db:pull` supports SQL Server, PostgreSQL, MySQL, and SQLite;
- * `db:cleanup` remains SQL Server-only.
+ * string. `db:migrate`, `db:pull`, and `db:cleanup` support SQL Server,
+ * PostgreSQL, MySQL, and SQLite.
  */
 export declare const DEFAULT_PROVIDER: Provider;
 /** Display name, used in error messages. */

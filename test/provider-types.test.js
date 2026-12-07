@@ -35,6 +35,7 @@ const { detectProvider, providerFromConfig, providerForProject } = require(path.
 const { parseSchemaText } = require(path.join(__dirname, '..', 'dist', 'migration-core.js'));
 const {
   SQL_SERVER_ONLY_COMMANDS,
+  cleanupProviderError,
   migrationProviderError,
   pullProviderError,
   sqlServerOnlyError,
@@ -415,36 +416,36 @@ test('parseSchemaText still accepts a relation and defaults to SQL Server', () =
 // ─── Commands that only speak SQL Server ─────────────────────────────────────
 
 test('SQL Server-only commands list their supported commands', () => {
-  // `db:push` and `db:seed` are deliberately absent. db:push goes through the
-  // dialect layer and writes each provider's own DDL; db:seed only runs the
-  // project's own script and emits no SQL. Both must keep working elsewhere.
-  // `db:pull` left the map too: it reads the catalog for SQL Server, PostgreSQL,
-  // MySQL, and SQLite now, so it asks pullProviderError() instead of being refused
-  // everywhere but SQL Server.
-  const expected = ['db:cleanup'];
+  // `db:push`, `db:pull`, `db:migrate`, `db:cleanup`, and `db:seed` all work
+  // outside SQL Server now: `db:push` goes through the dialect layer, `db:pull`,
+  // `db:migrate`, and `db:cleanup` ask their provider-support helpers, and
+  // `db:seed` runs the project's own script.
+  const expected = [];
   const listed = Object.keys(SQL_SERVER_ONLY_COMMANDS);
   for (const command of expected) {
     assert.ok(listed.includes(command), `${command} should be listed as SQL Server only`);
-    // The label is read back in the error message, so an unlisted command falls
-    // back to a vague sentence.
     assert.match(SQL_SERVER_ONLY_COMMANDS[command], /[a-z]/, `${command} needs a description`);
   }
   assert.deepStrictEqual(listed.sort(), expected.sort());
 
   const scripts = require(path.join(__dirname, '..', 'package.json')).scripts;
-  for (const command of listed) {
-    assert.ok(Object.keys(scripts).includes(command), `${command} is listed but is not an npm script`);
-  }
   assert.ok('db:seed' in scripts, 'db:seed should still exist');
+  assert.ok('db:cleanup' in scripts, 'db:cleanup should still exist');
   assert.equal(SQL_SERVER_ONLY_COMMANDS['db:seed'], undefined, 'db:seed must not be blocked');
   assert.equal(SQL_SERVER_ONLY_COMMANDS['db:push'], undefined, 'db:push is provider aware now');
   assert.equal(SQL_SERVER_ONLY_COMMANDS['db:pull'], undefined, 'db:pull reads SQL Server, PostgreSQL, MySQL, and SQLite catalogs now');
+  assert.equal(SQL_SERVER_ONLY_COMMANDS['db:cleanup'], undefined, 'db:cleanup supports SQL Server, PostgreSQL, MySQL, and SQLite now');
 
-  // ...and the provider it refuses is decided by pullProviderError instead.
+  // ...and the provider it refuses is decided by the command-specific helper instead.
   assert.equal(pullProviderError('mssql', 'db:pull'), null, 'SQL Server is allowed');
   assert.equal(pullProviderError('postgres', 'db:pull'), null, 'PostgreSQL is allowed');
   assert.equal(pullProviderError('mysql', 'db:pull'), null, 'MySQL is allowed');
   assert.equal(pullProviderError('sqlite', 'db:pull'), null, 'SQLite is allowed');
+
+  assert.equal(cleanupProviderError('mssql', 'db:cleanup'), null, 'SQL Server is allowed for db:cleanup');
+  assert.equal(cleanupProviderError('postgres', 'db:cleanup'), null, 'PostgreSQL is allowed for db:cleanup');
+  assert.equal(cleanupProviderError('mysql', 'db:cleanup'), null, 'MySQL is allowed for db:cleanup');
+  assert.equal(cleanupProviderError('sqlite', 'db:cleanup'), null, 'SQLite is allowed for db:cleanup');
 });
 
 test('the refusal says which command, which provider and what to do', () => {
@@ -456,6 +457,12 @@ test('the refusal says which command, which provider and what to do', () => {
   assert.match(pullMessage, /the connection string selects Google Sheets/);
   assert.match(pullMessage, /reads database catalog metadata to write schema files/, 'says what the command was going to do');
   assert.match(pullMessage, /catalog introspection is not supported yet/, 'says what to do instead');
+
+  const cleanupMessage = cleanupProviderError('googlesheets', 'db:cleanup');
+  assert.match(cleanupMessage, /db:cleanup currently supports SQL Server, PostgreSQL, MySQL, and SQLite/);
+  assert.match(cleanupMessage, /the connection string selects Google Sheets/);
+  assert.match(cleanupMessage, /drops tables, views, and foreign keys/);
+  assert.match(cleanupMessage, /catalog cleanup is not supported yet/);
 
   // An unknown command still reads as a sentence rather than falling apart.
   assert.match(sqlServerOnlyError('sqlite', 'db:whatever'), /db:whatever run using sys\.\*/);

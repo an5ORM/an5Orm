@@ -107,8 +107,11 @@ npx @an5/orm db:migrate status
 # Run database seed script
 npx @an5/orm db:seed
 
-# Clean up extra tables and views
+# Clean up extra tables and views (SQL Server, PostgreSQL, MySQL, SQLite)
 npx @an5/orm db:cleanup
+
+# Preview cleanup DDL without modifying the database
+npx @an5/orm db:cleanup --preview
 ```
 
 You can also add these commands to your project's `package.json` scripts:
@@ -238,7 +241,10 @@ rows, plus the `SELECT` that defines them. A view is read-only: writes are not
 generated, and `db:push`/`db:migrate` create the view after the tables it reads —
 and after any view it reads. `db:pull` writes a database view back as a `view`
 block, with its columns and the SQL body from the catalog. `db:cleanup` drops
-views that are no longer in the schema, before the tables they might read.
+views and tables that are no longer in the schema across SQL Server, PostgreSQL,
+MySQL, and SQLite (views before the tables they might read, child tables before
+referenced parents, and blocking foreign-key constraints), preserves
+`_an5_migrations`, and supports `--preview` / `--dry-run`.
 
 `@@sql` holds the `SELECT` body; a full `CREATE VIEW ... AS ...` statement pasted
 from a catalog is reduced to that body, so its header and object name are not

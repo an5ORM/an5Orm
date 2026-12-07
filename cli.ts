@@ -25,7 +25,7 @@ Commands:
     rollback [--preview]       Roll back applied migrations
     status                     View migration status
   db:seed, seed              Run project seed script (seed.ts / seed.js)
-  db:cleanup, cleanup        Clean up database tables
+  db:cleanup, cleanup [--preview]  Clean up extra database tables and views
 
 Options:
   -v, --version              Show version number

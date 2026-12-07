@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- **Multi-provider `db:cleanup` with `--preview` / `--dry-run` across SQL Server, PostgreSQL, MySQL, and SQLite** — extracted `cleanup-core.ts` and added `cleanupProviderError()` in `provider-support.ts` so `db:cleanup` now introspects catalogs, normalizes `@@schema`/`@@map` object names, orders orphan child tables before parent tables, drops blocking foreign keys across dialects (and suspends `PRAGMA foreign_keys` safely on SQLite), preserves `_an5_migrations` and `sqlite_%` internal tables, supports `--preview`/`--dry-run` (rejecting unknown options), and disconnects cleanly. Added `test/cleanup.test.js` covering all four SQL dialects, preview mode, provider refusal, and end-to-end SQLite execution.
+
+### Added
 - **Automatic SQLite table-rebuild DDL for `ALTER COLUMN` in `db:migrate`** — `generateColumnDiff()` and `buildDownMigrationSql()` now emit atomic SQLite table-rebuild DDL (`CREATE TABLE [_an5_new_...]`, `INSERT INTO ... SELECT ...`, `DROP TABLE`, `ALTER TABLE ... RENAME TO ...`, index/unique-constraint restoration, and reversible `-- migrate:down` rebuild SQL) when column types or nullability change on SQLite, while preserving unmapped columns and ordering `ADD_COLUMN`/`ADD_INDEX` operations cleanly. `migrate.ts` also accurately detects `AUTOINCREMENT` and explicit/inline SQLite index artifacts and suspends/verifies `PRAGMA foreign_keys` with `PRAGMA foreign_key_check` across transactional `apply` and `rollback`.
 
 ### Fixed
