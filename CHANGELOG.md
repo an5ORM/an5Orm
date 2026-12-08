@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-08
+
 ### Fixed
 - **`db:push --dry-run` duplicate compound unique DDL and `db:pull` SQL Server catalog fixes** — `applySchema()` in `generator/src/push-apply.ts` now skips the post-create `@@unique` check when `CREATE TABLE` already embedded named unique constraints (`mssql`, `postgres`, `mysql`), eliminating duplicate `ALTER TABLE ... ADD CONSTRAINT` DDL and overcounted statements in `--dry-run` / `--preview` mode, and only increments `tablesAltered` when an existing table actually changes. `push.ts` now validates CLI flags via `parsePushOptions()` (`--dry-run`, `--preview`, `--no-snapshot`), sorts `.an5` files deterministically, rejects empty schema directories, and disconnects its adapter in `finally`. `pull.ts` now excludes `_an5_migrations` during SQL Server `sys.tables` introspection, uses schema-qualified `OBJECT_ID(@p_0)` lookups for non-`dbo` SQL Server table columns and indexes, and disconnects cleanly in `finally`.
 
