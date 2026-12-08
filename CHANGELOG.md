@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **Java `ModelClient` and `ViewClient` convenience overloads** — `JavaGenerator` (`generator/src/java-generator.ts`) now emits `findMany(Map<String, Object> where)`, no-arg `findFirst()`, and no-arg `count()` on both `ModelClient<T>` and `ViewClient<T>`, plus `createMany(List<T>)` and no-arg `deleteMany()` on `ModelClient<T>`, matching the Kotlin and Swift client surfaces.
+
 ## [1.5.1] - 2026-12-08
 
 ### Fixed

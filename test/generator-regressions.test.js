@@ -846,10 +846,18 @@ model Post {
   assertIncludes(javaAuthor, 'if (row.get("_count") instanceof Map)');
 
   const javaModelClient = fs.readFileSync(path.join(javaDir, 'ModelClient.java'), 'utf8');
+  assertIncludes(javaModelClient, 'public List<T> findMany(Map<String, Object> where) throws SQLException');
+  assertIncludes(javaModelClient, 'public T findFirst() throws SQLException');
   assertIncludes(javaModelClient, 'public T findUnique(An5Query query) throws SQLException');
+  assertIncludes(javaModelClient, 'public long count() throws SQLException');
+  assertIncludes(javaModelClient, 'public int createMany(List<T> values) throws SQLException');
+  assertIncludes(javaModelClient, 'public int deleteMany() throws SQLException');
   assertIncludes(javaModelClient, 'public List<Map<String, Object>> groupBy(An5OrmTypes.GroupByBuilder group)');
   const javaViewClient = fs.readFileSync(path.join(javaDir, 'ViewClient.java'), 'utf8');
+  assertIncludes(javaViewClient, 'public List<T> findMany(Map<String, Object> where) throws SQLException');
+  assertIncludes(javaViewClient, 'public T findFirst() throws SQLException');
   assertIncludes(javaViewClient, 'public T findUnique(An5Query query) throws SQLException');
+  assertIncludes(javaViewClient, 'public long count() throws SQLException');
   const javaMeta = fs.readFileSync(path.join(javaDir, 'An5Metadata.java'), 'utf8');
   assertIncludes(javaMeta, 'relation("Post", "many", "authorId", "id")');
   assertIncludes(javaMeta, 'relation("Author", "one", "authorId", "id")');

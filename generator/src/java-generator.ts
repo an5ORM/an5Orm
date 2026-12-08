@@ -1543,6 +1543,14 @@ public final class ModelClient<T> {
     return map(table.findMany(query));
   }
 
+  public List<T> findMany(Map<String, Object> where) throws SQLException {
+    return findMany(new An5Query().where(where));
+  }
+
+  public T findFirst() throws SQLException {
+    return findFirst(new An5Query());
+  }
+
   public T findFirst(An5Query query) throws SQLException {
     return one(table.findFirst(query));
   }
@@ -1559,6 +1567,10 @@ public final class ModelClient<T> {
     return one(table.findUnique(where));
   }
 
+  public long count() throws SQLException {
+    return table.count();
+  }
+
   public long count(Map<String, Object> where) throws SQLException {
     return table.count(where);
   }
@@ -1571,6 +1583,11 @@ public final class ModelClient<T> {
   /** Inserts a value and returns it with the relations the query asked for. */
   public T create(T value, An5Query query) throws SQLException {
     return one(table.create(toValues.apply(value), query));
+  }
+
+  /** Inserts many values, one statement each. */
+  public int createMany(List<T> values) throws SQLException {
+    return createMany(values, false);
   }
 
   /** Inserts many values, one statement each. */
@@ -1599,6 +1616,11 @@ public final class ModelClient<T> {
   /** Deletes the matching rows and returns the one that was there first. */
   public T delete(Map<String, Object> where) throws SQLException {
     return one(table.delete(where));
+  }
+
+  /** Deletes every row in the table. */
+  public int deleteMany() throws SQLException {
+    return deleteMany(null);
   }
 
   /** Deletes every matching row, or the whole table when \`where\` is \`null\`. */
@@ -1704,6 +1726,14 @@ public final class ViewClient<T> {
     return map(view.findMany(query));
   }
 
+  public List<T> findMany(Map<String, Object> where) throws SQLException {
+    return findMany(new An5Query().where(where));
+  }
+
+  public T findFirst() throws SQLException {
+    return findFirst(new An5Query());
+  }
+
   public T findFirst(An5Query query) throws SQLException {
     return one(view.findFirst(query));
   }
@@ -1718,6 +1748,10 @@ public final class ViewClient<T> {
 
   public T findUnique(Map<String, Object> where) throws SQLException {
     return one(view.findUnique(where));
+  }
+
+  public long count() throws SQLException {
+    return view.count();
   }
 
   public long count(Map<String, Object> where) throws SQLException {
