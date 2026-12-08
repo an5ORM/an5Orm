@@ -36,6 +36,7 @@ const {
   isValidMigrationId,
   migrationFileName,
   mapDefault,
+  parseDiffCommandOptions,
   parseMigrationCommandOptions,
   parseMigrationSections,
   parseRollbackSelection,
@@ -1577,6 +1578,75 @@ test('parseMigrationCommandOptions extracts preview flag', () => {
     preview: false,
     rest: ['--to', '001.sql'],
   });
+});
+
+test('parseDiffCommandOptions extracts --allow-destructive and rejects unknown flags', () => {
+  assert.deepStrictEqual(parseDiffCommandOptions([]), { allowDestructive: false });
+  assert.deepStrictEqual(parseDiffCommandOptions(['--allow-destructive']), { allowDestructive: true });
+  assert.throws(() => parseDiffCommandOptions(['--preview']), /Unknown migration option/);
+  assert.throws(() => parseDiffCommandOptions(['extra']), /Unknown migration option/);
+});
+
+test('generateDiff with allowDestructive emits ordered executable drop SQL and warnings', async () => {
+  const [model] = parseSchemaText(`
+    model Widget {
+      id   NVARCHAR(64) @id
+      name NVARCHAR(100)
+      @@map("widgets")
+    }
+  `, 'mssql');
+
+  const ops = await generateDiff(
+    [model],
+    ['widgets', 'legacy_orphan', '_an5_migrations'],
+    async () => [
+      { columnName: 'id', dataType: 'nvarchar', maxLength: 128, isNullable: false, isPrimaryKey: true, isIdentity: false },
+      { columnName: 'name', dataType: 'nvarchar', maxLength: 200, isNullable: false, isPrimaryKey: false, isIdentity: false },
+      { columnName: 'old_flag', dataType: 'bit', isNullable: false, isPrimaryKey: false, isIdentity: false, defaultValue: '((0))' },
+      { columnName: 'old_note', dataType: 'nvarchar', maxLength: 200, isNullable: true, isPrimaryKey: false, isIdentity: false },
+    ],
+    async () => ({ indexes: ['IX_widgets_old_note'], uniqueConstraints: ['UQ_widgets_old_note'] }),
+    ['stale_view'],
+    async () => 'SELECT 1',
+    'mssql',
+    undefined,
+    { allowDestructive: true },
+  );
+
+  // Reserved _an5_migrations must never be dropped, and drops are safely ordered.
+  assert.equal(ops.some(op => op.table === '_an5_migrations'), false);
+  const types = ops.map(op => op.type);
+  assert.deepStrictEqual(types, [
+    'DROP_INDEX',
+    'DROP_UNIQUE',
+    'DROP_COLUMN',
+    'DROP_COLUMN',
+    'DROP_VIEW',
+    'DROP_TABLE',
+  ]);
+
+  const dropDefaultCol = ops.find(op => op.type === 'DROP_COLUMN' && op.column === 'old_flag');
+  assert.ok(dropDefaultCol);
+  assert.match(dropDefaultCol.sql, /sys\.default_constraints/);
+  assert.match(dropDefaultCol.sql, /ALTER TABLE \[widgets\] DROP COLUMN \[old_flag\]/);
+  assert.ok(dropDefaultCol.riskWarnings?.[0]?.includes('permanently removes its data'));
+
+  const dropPlainCol = ops.find(op => op.type === 'DROP_COLUMN' && op.column === 'old_note');
+  assert.equal(dropPlainCol.sql, 'ALTER TABLE [widgets] DROP COLUMN [old_note]');
+
+  assert.equal(ops.find(op => op.type === 'DROP_VIEW').sql, 'DROP VIEW [stale_view]');
+  assert.equal(ops.find(op => op.type === 'DROP_TABLE').sql, 'DROP TABLE [legacy_orphan]');
+
+  const file = buildMigrationFile('2026-12-08T00-00-00', ops, 'mssql');
+  assert.match(file, /-- WARNING: Dropping column widgets\.old_flag permanently removes its data\./);
+  assert.match(file, /DROP VIEW \[stale_view\]/);
+  assert.match(file, /DROP TABLE \[legacy_orphan\]/);
+
+  const down = buildDownMigrationSql(ops, 'mssql');
+  assert.match(down, /-- Manual rollback required for DROP_TABLE: legacy_orphan/);
+  assert.match(down, /-- Manual rollback required for DROP_VIEW: stale_view/);
+  assert.match(down, /-- Manual rollback required for DROP_COLUMN: widgets\.old_flag/);
+  assert.strictEqual(splitSqlBatches(parseMigrationSections(file).down).length, 0);
 });
 
 test('PostgreSQL migration generation uses PostgreSQL DDL and valid statement separators', async () => {

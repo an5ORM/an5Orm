@@ -499,3 +499,199 @@ maybeLive('db:migrate applies and rolls back SQLite ALTER_COLUMN table rebuilds 
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('migration-core allowDestructive handles SQLite rebuild + dropped column and inline-unique column drops', async () => {
+  const schema = parseSchemaText(`
+    model Widget {
+      id   INTEGER @id @default(autoincrement())
+      name TEXT
+      @@map("widgets")
+      @@index([name])
+    }
+  `, 'sqlite');
+
+  // Case 1: ALTER_COLUMN rebuild + stale index + dropped column omits dropped column from rebuild.
+  const rebuildOps = await generateDiff(
+    schema,
+    ['widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'INTEGER', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'sqlite' },
+      { columnName: 'name', dataType: 'TEXT', isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+      { columnName: 'legacy', dataType: 'TEXT', isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+    ],
+    async () => ({
+      indexes: ['IX_widgets_name', 'IX_widgets_legacy'],
+      uniqueConstraints: [],
+      uniqueColumnSets: [],
+      inlineUniqueColumnSets: [],
+      indexDefinitions: [
+        { name: 'IX_widgets_name', sql: 'CREATE INDEX [IX_widgets_name] ON [widgets] ([name])' },
+        { name: 'IX_widgets_legacy', sql: 'CREATE INDEX [IX_widgets_legacy] ON [widgets] ([legacy])' },
+      ],
+    }),
+    [],
+    undefined,
+    'sqlite',
+    undefined,
+    { allowDestructive: true },
+  );
+
+  assert.equal(rebuildOps[0].type, 'DROP_INDEX');
+  assert.equal(rebuildOps[0].sql, 'DROP INDEX [IX_widgets_legacy]');
+  const alterOp = rebuildOps.find((op) => op.type === 'ALTER_COLUMN');
+  assert.ok(alterOp);
+  assert.equal(alterOp.sql.includes('[legacy]'), false);
+  assert.equal(alterOp.sql.includes('IX_widgets_legacy'), false);
+  assert.match(alterOp.sql, /CREATE INDEX \[IX_widgets_name\]/);
+  assert.equal(alterOp.rollbackSql, undefined);
+
+  // Case 2: Dropping an inline UNIQUE column on SQLite uses a table rebuild when no ALTER_COLUMN exists.
+  const inlineUniqueOps = await generateDiff(
+    schema,
+    ['widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'INTEGER', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'sqlite' },
+      { columnName: 'name', dataType: 'TEXT', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+      { columnName: 'old_sku', dataType: 'TEXT', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'sqlite' },
+    ],
+    async () => ({
+      indexes: ['IX_widgets_name'],
+      uniqueConstraints: [],
+      uniqueColumnSets: [['old_sku']],
+      inlineUniqueColumnSets: [['old_sku']],
+      indexDefinitions: [
+        { name: 'IX_widgets_name', sql: 'CREATE INDEX [IX_widgets_name] ON [widgets] ([name])' },
+      ],
+    }),
+    [],
+    undefined,
+    'sqlite',
+    undefined,
+    { allowDestructive: true },
+  );
+
+  assert.equal(inlineUniqueOps.length, 1);
+  assert.equal(inlineUniqueOps[0].type, 'DROP_COLUMN');
+  assert.match(inlineUniqueOps[0].sql, /CREATE TABLE \[_an5_new_widgets\]/);
+  assert.equal(inlineUniqueOps[0].sql.includes('[old_sku]'), false);
+});
+
+maybeLive('db:migrate diff and generate --allow-destructive drop columns, indexes, views, and tables end-to-end on SQLite', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-destructive-'));
+  const schemaDir = path.join(workDir, 'schema');
+  const dbPath = path.join(workDir, 'destructive.sqlite');
+  fs.mkdirSync(schemaDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(workDir, 'an5Orm.config.js'),
+    `module.exports = {
+  connectionString: ${JSON.stringify(`sqlite:${dbPath}`)},
+  schemaDir: './schema',
+};\n`,
+    'utf8',
+  );
+
+  const runMigrate = (...args) =>
+    execFileSync(process.execPath, [migrateScript, ...args], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
+
+  const Database = require('better-sqlite3');
+
+  try {
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Widget {
+  id     INTEGER @id @default(autoincrement())
+  name   TEXT
+  legacy TEXT?
+  @@map("widgets")
+  @@index([name])
+  @@index([legacy])
+}
+
+model Orphan {
+  id INTEGER @id @default(autoincrement())
+  @@map("orphans")
+}
+
+view OrphanView {
+  id INTEGER
+  @@map("orphan_view")
+  @@sql("SELECT id FROM orphans")
+}
+`,
+      'utf8',
+    );
+
+    assert.match(runMigrate('generate'), /Migration written to:/);
+    assert.match(runMigrate('apply'), /Applied /);
+
+    {
+      const db = new Database(dbPath);
+      try {
+        db.prepare("INSERT INTO [widgets] ([name], [legacy]) VALUES ('Alpha', 'old')").run();
+      } finally {
+        db.close();
+      }
+    }
+
+    // Remove legacy column + index, Orphan table, and OrphanView
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Widget {
+  id   INTEGER @id @default(autoincrement())
+  name TEXT
+  @@map("widgets")
+  @@index([name])
+}
+`,
+      'utf8',
+    );
+
+    // Default diff stays safe and prints the --allow-destructive hint.
+    const safeDiff = runMigrate('diff');
+    assert.match(safeDiff, /-- ALTER TABLE \[widgets\] DROP COLUMN \[legacy\]/);
+    assert.match(safeDiff, /-- DROP TABLE \[orphans\]/);
+    assert.match(safeDiff, /-- DROP VIEW \[orphan_view\]/);
+    assert.match(safeDiff, /--allow-destructive/);
+
+    // Opt-in destructive diff and generate emit executable SQL.
+    const destructiveDiff = runMigrate('diff', '--allow-destructive');
+    assert.match(destructiveDiff, /DROP INDEX \[IX_widgets_legacy\]/);
+    assert.match(destructiveDiff, /ALTER TABLE \[widgets\] DROP COLUMN \[legacy\]/);
+    assert.match(destructiveDiff, /DROP VIEW IF EXISTS \[orphan_view\]/);
+    assert.match(destructiveDiff, /DROP TABLE \[orphans\]/);
+
+    const genOut = runMigrate('generate', '--allow-destructive');
+    assert.match(genOut, /executable destructive operation/);
+    assert.match(runMigrate('apply'), /Applied /);
+
+    const synced = runMigrate('diff', '--allow-destructive');
+    assert.match(synced, /Schema is in sync with database/);
+
+    {
+      const db = new Database(dbPath);
+      try {
+        const cols = db.prepare('PRAGMA table_info([widgets])').all().map((c) => c.name);
+        assert.deepEqual(cols, ['id', 'name']);
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);
+        assert.equal(tables.includes('orphans'), false);
+        assert.ok(tables.includes('_an5_migrations'));
+        const views = db.prepare("SELECT name FROM sqlite_master WHERE type = 'view'").all().map((r) => r.name);
+        assert.deepEqual(views, []);
+        const rows = db.prepare('SELECT id, name FROM [widgets]').all();
+        assert.deepEqual(rows, [{ id: 1, name: 'Alpha' }]);
+      } finally {
+        db.close();
+      }
+    }
+
+    // Destructive migration deliberately leaves rollback explicit/non-destructive.
+    assert.throws(() => runMigrate('rollback'), /does not contain rollback SQL/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

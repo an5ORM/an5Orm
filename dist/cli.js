@@ -24,11 +24,11 @@ Commands:
   db:push, push [--dry-run]  Push schema directly to database (or preview DDL)
   db:pull, pull              Pull database schema into .an5 files
   db:migrate, migrate        Manage database migrations:
-    diff                       Show differences between schema and database
-    generate                   Generate a new migration script
-    apply [--preview]          Apply pending migrations
-    rollback [--preview]       Roll back applied migrations
-    status                     View migration status
+    diff [--allow-destructive]      Show differences between schema and database
+    generate [--allow-destructive]  Generate a new migration script
+    apply [--preview]               Apply pending migrations
+    rollback [--preview]            Roll back applied migrations
+    status                          View migration status
   db:seed, seed              Run project seed script (seed.ts / seed.js)
   db:cleanup, cleanup [--preview]  Clean up extra database tables and views
 

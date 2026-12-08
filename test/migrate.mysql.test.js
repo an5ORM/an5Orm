@@ -254,3 +254,37 @@ test('MySQL view diff ignores MySQL catalog VIEW_DEFINITION canonicalization whi
   );
   assert.equal(changed.some((op) => op.type === 'CREATE_VIEW'), true);
 });
+
+test('MySQL allowDestructive emits executable DROP statements in safe order', async () => {
+  const schema = parseSchemaText(`
+    model Widget {
+      id INT @id
+      @@map("widgets")
+    }
+  `, 'mysql');
+
+  const ops = await generateDiff(
+    schema,
+    ['widgets', 'legacy_widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'int', isNullable: false, isPrimaryKey: true, isIdentity: false, provider: 'mysql' },
+      { columnName: 'old_col', dataType: 'varchar', maxLength: 64, isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+    ],
+    async () => ({ indexes: ['IX_widgets_old'], uniqueConstraints: ['UQ_widgets_old'] }),
+    ['legacy_view'],
+    async () => 'SELECT id FROM legacy_widgets',
+    'mysql',
+    'an5_ci',
+    { allowDestructive: true },
+  );
+
+  assert.deepEqual(
+    ops.map((op) => op.type),
+    ['DROP_INDEX', 'DROP_UNIQUE', 'DROP_COLUMN', 'DROP_VIEW', 'DROP_TABLE'],
+  );
+  assert.equal(ops[0].sql, 'DROP INDEX `IX_widgets_old` ON `widgets`');
+  assert.equal(ops[1].sql, 'ALTER TABLE `widgets` DROP INDEX `UQ_widgets_old`');
+  assert.equal(ops[2].sql, 'ALTER TABLE `widgets` DROP COLUMN `old_col`');
+  assert.equal(ops[3].sql, 'DROP VIEW IF EXISTS `legacy_view`');
+  assert.equal(ops[4].sql, 'DROP TABLE `legacy_widgets`');
+});

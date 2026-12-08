@@ -165,8 +165,11 @@ already exists, so generation never overwrites an existing file. `GO` is treated
 as a batch separator only when it is on a line by itself outside SQL strings,
 quoted identifiers, block comments, and PostgreSQL dollar-quoted bodies.
 
-Generated destructive drop operations remain commented out; review generated
-SQL before applying and write any intended destructive change explicitly.
+Generated destructive drop operations (`DROP COLUMN`, `DROP TABLE`, `DROP VIEW`,
+`DROP INDEX`, `DROP CONSTRAINT`) remain commented out by default; review generated
+SQL before applying, or pass `--allow-destructive` to `db:migrate diff` /
+`db:migrate generate` to emit executable `DROP` statements with risk warnings and
+explicit non-automatic rollback markers.
 
 ## Runtime Database Usage (via `@an5/adapters`)
 

@@ -75,6 +75,13 @@ export interface TableArtifacts {
 export interface ColumnDiffContext {
     artifacts?: TableArtifacts;
     existingTableNames?: ReadonlySet<string>;
+    allowDestructive?: boolean;
+}
+export interface GenerateDiffOptions {
+    allowDestructive?: boolean;
+}
+export interface DiffCommandOptions {
+    allowDestructive: boolean;
 }
 export interface MigrationSections {
     preflight: string;
@@ -135,9 +142,9 @@ export declare function buildCreateTableSql(model: SchemaModel, provider?: Provi
  * supplies the view statement that migration files can execute.
  */
 export declare function buildCreateViewSql(model: SchemaModel, provider?: Provider): string;
-export declare function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider?: Provider): void;
+export declare function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider?: Provider, allowDestructive?: boolean): void;
 export declare function generateColumnDiff(model: SchemaModel, dbColumns: DbColumn[], ops: MigrationOp[], provider?: Provider, context?: ColumnDiffContext): void;
-export declare function generateDiff(schemaModels: SchemaModel[], dbTables: string[], introspectTable: (tableName: string) => Promise<DbColumn[]>, introspectArtifacts?: (tableName: string) => Promise<TableArtifacts>, dbViews?: string[], introspectViewDefinition?: (viewName: string) => Promise<string | null>, provider?: Provider, defaultSchema?: string): Promise<MigrationOp[]>;
+export declare function generateDiff(schemaModels: SchemaModel[], dbTables: string[], introspectTable: (tableName: string) => Promise<DbColumn[]>, introspectArtifacts?: (tableName: string) => Promise<TableArtifacts>, dbViews?: string[], introspectViewDefinition?: (viewName: string) => Promise<string | null>, provider?: Provider, defaultSchema?: string, options?: GenerateDiffOptions): Promise<MigrationOp[]>;
 export declare function buildMigrationFile(timestamp: string, ops: MigrationOp[], provider?: Provider): string;
 export declare function buildDownMigrationSql(ops: MigrationOp[], provider?: Provider): string;
 export declare function parseMigrationSections(sql: string): MigrationSections;
@@ -151,4 +158,5 @@ export declare function parseRollbackSelection(args: string[], applied: AppliedM
     count: number;
     label: string;
 };
+export declare function parseDiffCommandOptions(args: string[]): DiffCommandOptions;
 export declare function parseMigrationCommandOptions(args: string[]): MigrationCommandOptions;

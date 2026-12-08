@@ -97,6 +97,15 @@ export interface TableArtifacts {
 export interface ColumnDiffContext {
   artifacts?: TableArtifacts;
   existingTableNames?: ReadonlySet<string>;
+  allowDestructive?: boolean;
+}
+
+export interface GenerateDiffOptions {
+  allowDestructive?: boolean;
+}
+
+export interface DiffCommandOptions {
+  allowDestructive: boolean;
 }
 
 export interface MigrationSections {
@@ -874,7 +883,13 @@ export function buildCreateViewSql(model: SchemaModel, provider: Provider = DEFA
   return dialect.createView(quoteTableName(model.tableName, provider), viewSqlBody(model.viewSql));
 }
 
-export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider: Provider = DEFAULT_PROVIDER): void {
+export function buildIndexDiff(
+  model: SchemaModel,
+  artifacts: TableArtifacts,
+  ops: MigrationOp[],
+  provider: Provider = DEFAULT_PROVIDER,
+  allowDestructive = false,
+): void {
   const dialect = dialectFor(provider);
   const existingIndexes = new Set((artifacts.indexes || []).map(name => name.toLowerCase()));
   const existingUniques = new Set((artifacts.uniqueConstraints || []).map(name => name.toLowerCase()));
@@ -965,11 +980,15 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
   for (const name of artifacts.indexes || []) {
     const normalized = name.toLowerCase();
     if (normalized.startsWith(managedIndexPrefix) && !expectedIndexes.has(normalized)) {
+      const statement = dropIndexSql(model.tableName, name, provider);
       ops.push({
         type: 'DROP_INDEX',
         table: model.tableName,
         details: 'Index not in schema',
-        sql: `-- ${dropIndexSql(model.tableName, name, provider)}`,
+        sql: allowDestructive ? statement : `-- ${statement}`,
+        ...(allowDestructive
+          ? { riskWarnings: [`Dropping index ${name} on ${model.tableName} may affect query performance.`] }
+          : {}),
       });
     }
   }
@@ -978,15 +997,19 @@ export function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, op
   for (const name of artifacts.uniqueConstraints || []) {
     const normalized = name.toLowerCase();
     if (normalized.startsWith(managedUniquePrefix) && !expectedUniques.has(normalized)) {
+      const statement = provider === 'sqlite'
+        ? `DROP INDEX ${dialect.quote(name)}`
+        : provider === 'mysql'
+          ? `ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP INDEX ${dialect.quote(name)}`
+          : `ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`;
       ops.push({
         type: 'DROP_UNIQUE',
         table: model.tableName,
         details: 'Unique constraint not in schema',
-        sql: provider === 'sqlite'
-          ? `-- DROP INDEX ${dialect.quote(name)}`
-          : provider === 'mysql'
-            ? `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP INDEX ${dialect.quote(name)}`
-            : `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP CONSTRAINT ${dialect.quote(name)}`,
+        sql: allowDestructive ? statement : `-- ${statement}`,
+        ...(allowDestructive
+          ? { riskWarnings: [`Dropping unique constraint ${name} on ${model.tableName} removes uniqueness enforcement.`] }
+          : {}),
       });
     }
   }
@@ -1031,10 +1054,42 @@ function formatSqliteColumnFromDb(
   return parts.join(' ');
 }
 
-function sqliteRecreateIndexStatements(model: SchemaModel, artifacts: TableArtifacts | undefined): string[] {
+function expectedSqliteArtifactNames(model: SchemaModel): { indexes: Set<string>; uniques: Set<string> } {
+  const indexes = new Set<string>();
+  const uniques = new Set<string>();
+  for (const field of model.fields) {
+    if (!field.isUnique || field.isId) continue;
+    uniques.add((field.uniqueName || fieldUniqueConstraintName(model, field)).toLowerCase());
+  }
+  for (let idx = 0; idx < model.compoundUniques.length; idx++) {
+    const definition = model.compoundUniques[idx];
+    if (definition === undefined) continue;
+    uniques.add(schemaIndexName(definition, () => compoundUniqueConstraintName(model, idx)).toLowerCase());
+  }
+  for (const definition of model.indexes) {
+    indexes.add(schemaIndexName(definition, fields => indexName(model, fields)).toLowerCase());
+  }
+  return { indexes, uniques };
+}
+
+function sqliteRecreateIndexStatements(
+  model: SchemaModel,
+  artifacts: TableArtifacts | undefined,
+  allowDestructive = false,
+): string[] {
   if (!artifacts) return [];
   if (artifacts.indexDefinitions) {
+    const expected = allowDestructive ? expectedSqliteArtifactNames(model) : null;
+    const managedIndexPrefix = `ix_${safeIdentifierName(model.tableName).toLowerCase()}_`;
+    const managedUniquePrefix = `uq_${safeIdentifierName(model.tableName).toLowerCase()}_`;
     return artifacts.indexDefinitions
+      .filter((def) => {
+        if (!expected) return true;
+        const normalized = def.name.toLowerCase();
+        if (normalized.startsWith(managedIndexPrefix)) return expected.indexes.has(normalized);
+        if (normalized.startsWith(managedUniquePrefix)) return expected.uniques.has(normalized);
+        return true;
+      })
       .map(def => def.sql.trim().replace(/;+\s*$/, ''))
       .filter(Boolean);
   }
@@ -1122,11 +1177,18 @@ function buildSqliteAlterColumnOp(
   dbColumns: DbColumn[],
   altered: Array<{ field: SchemaField; dbType: string; schemaType: string; dbNullable: boolean; schemaNullable: boolean; detail: string }>,
   context?: ColumnDiffContext,
+  droppedColumns: DbColumn[] = [],
 ): MigrationOp {
-  const dialect = dialectFor('sqlite');
+  const dialect = dialectFor(providerFromRebuild());
+  function providerFromRebuild(): Provider {
+    return 'sqlite';
+  }
+  const allowDestructive = Boolean(context?.allowDestructive);
   const artifacts = context?.artifacts;
   const schemaFieldMap = new Map(model.fields.map(f => [f.name.toLowerCase(), f]));
-  const recreateIndexes = sqliteRecreateIndexStatements(model, artifacts);
+  const droppedNames = new Set(droppedColumns.map(c => c.columnName.toLowerCase()));
+  const upRecreateIndexes = sqliteRecreateIndexStatements(model, artifacts, allowDestructive);
+  const downRecreateIndexes = sqliteRecreateIndexStatements(model, artifacts, false);
 
   const namedUniqueNames = new Set((artifacts?.uniqueConstraints ?? []).map(n => n.toLowerCase()));
   const explicitInlineKeys = artifacts?.inlineUniqueColumnSets
@@ -1145,9 +1207,13 @@ function buildSqliteAlterColumnOp(
     return true;
   };
 
+  const keptDbColumns = allowDestructive && droppedNames.size > 0
+    ? dbColumns.filter(c => !droppedNames.has(c.columnName.toLowerCase()))
+    : dbColumns;
+
   const hasSchemaId = model.fields.some(f => f.isId);
-  const unmappedPks = dbColumns.filter(c => !schemaFieldMap.has(c.columnName.toLowerCase()) && c.isPrimaryKey);
-  const upColDefs = dbColumns.map(dbCol => {
+  const unmappedPks = keptDbColumns.filter(c => !schemaFieldMap.has(c.columnName.toLowerCase()) && c.isPrimaryKey);
+  const upColDefs = keptDbColumns.map(dbCol => {
     const f = schemaFieldMap.get(dbCol.columnName.toLowerCase());
     if (f) {
       const constraintName = f.uniqueName ?? fieldUniqueConstraintName(model, f);
@@ -1217,20 +1283,37 @@ function buildSqliteAlterColumnOp(
     }
   }
 
-  const copyColumns = dbColumns.map(col => col.columnName);
-  const riskWarnings = altered.flatMap(a =>
-    buildAlterColumnWarnings(a.dbType, a.schemaType, a.dbNullable, a.schemaNullable),
-  );
+  const upCopyColumns = keptDbColumns.map(col => col.columnName);
+  const downCopyColumns = dbColumns.map(col => col.columnName);
+  const riskWarnings = [
+    ...altered.flatMap(a =>
+      buildAlterColumnWarnings(a.dbType, a.schemaType, a.dbNullable, a.schemaNullable),
+    ),
+    ...(allowDestructive
+      ? droppedColumns.map(c => `Dropping column ${model.tableName}.${c.columnName} permanently removes its data.`)
+      : []),
+  ];
 
+  const isDropOnlyRebuild = altered.length === 0 && droppedColumns.length > 0;
   return {
-    type: 'ALTER_COLUMN',
+    type: isDropOnlyRebuild ? 'DROP_COLUMN' : 'ALTER_COLUMN',
     table: model.tableName,
-    column: altered.length === 1 ? altered[0]!.field.name : altered.map(a => a.field.name).join(', '),
-    details: altered.length === 1
-      ? altered[0]!.detail
-      : altered.map(a => `${a.field.name}: ${a.detail}`).join('; '),
-    sql: buildSqliteTableRebuildSql(model.tableName, upColDefs, copyColumns, recreateIndexes, context?.existingTableNames),
-    rollbackSql: buildSqliteTableRebuildSql(model.tableName, downColDefs, copyColumns, recreateIndexes, context?.existingTableNames),
+    column: isDropOnlyRebuild
+      ? droppedColumns.map(c => c.columnName).join(', ')
+      : altered.length === 1
+        ? altered[0]!.field.name
+        : altered.map(a => a.field.name).join(', '),
+    details: isDropOnlyRebuild
+      ? `Rebuild table to drop column(s): ${droppedColumns.map(c => c.columnName).join(', ')}`
+      : altered.length === 1
+        ? altered[0]!.detail
+        : altered.map(a => `${a.field.name}: ${a.detail}`).join('; '),
+    sql: buildSqliteTableRebuildSql(model.tableName, upColDefs, upCopyColumns, upRecreateIndexes, context?.existingTableNames),
+    ...(allowDestructive && droppedColumns.length > 0
+      ? {}
+      : {
+          rollbackSql: buildSqliteTableRebuildSql(model.tableName, downColDefs, downCopyColumns, downRecreateIndexes, context?.existingTableNames),
+        }),
     ...(altered.length === 1
       ? {
           previousSqlType: altered[0]!.dbType,
@@ -1362,13 +1445,30 @@ export function generateColumnDiff(
     }
   }
 
-  if (provider === 'sqlite' && sqliteAltered.length > 0) {
+  const allowDestructive = Boolean(context?.allowDestructive);
+  const schemaColumnNames = new Set(schemaFields.map(f => f.name.toLowerCase()));
+  const droppedColumns = dbColumns.filter(c => !schemaColumnNames.has(c.columnName.toLowerCase()));
+  const inlineUniqueDropped = provider === 'sqlite' && allowDestructive && droppedColumns.some(c => {
+    if (c.isPrimaryKey) return true;
+    const colLower = c.columnName.toLowerCase();
+    return (context?.artifacts?.inlineUniqueColumnSets ?? []).some(
+      cols => cols.some(col => col.toLowerCase() === colLower),
+    );
+  });
+
+  if (provider === 'sqlite' && (sqliteAltered.length > 0 || inlineUniqueDropped)) {
     // Emit the SQLite table rebuild before any ADD_COLUMN operations on this table so
     // ADD_COLUMN runs against the rebuilt table and rollback drops added columns first.
     const firstTableOpIndex = ops.findIndex(
       op => op.table.toLowerCase() === model.tableName.toLowerCase() && op.type === 'ADD_COLUMN',
     );
-    const rebuildOp = buildSqliteAlterColumnOp(model, dbColumns, sqliteAltered, context);
+    const rebuildOp = buildSqliteAlterColumnOp(
+      model,
+      dbColumns,
+      sqliteAltered,
+      context,
+      allowDestructive ? droppedColumns : [],
+    );
     if (firstTableOpIndex >= 0) {
       ops.splice(firstTableOpIndex, 0, rebuildOp);
     } else {
@@ -1376,18 +1476,63 @@ export function generateColumnDiff(
     }
   }
 
-  const schemaColumnNames = new Set(schemaFields.map(f => f.name.toLowerCase()));
-  for (const c of dbColumns) {
-    if (!schemaColumnNames.has(c.columnName.toLowerCase())) {
-      ops.push({
-        type: 'DROP_COLUMN',
-        table: model.tableName,
-        column: c.columnName,
-        details: 'Column not in schema',
-        sql: `-- ALTER TABLE ${quoteTableName(model.tableName, provider)} DROP COLUMN ${dialect.quote(c.columnName)}`,
-      });
+  for (const c of droppedColumns) {
+    if (provider === 'sqlite' && allowDestructive && (sqliteAltered.length > 0 || inlineUniqueDropped)) {
+      if (sqliteAltered.length > 0) {
+        ops.push({
+          type: 'DROP_COLUMN',
+          table: model.tableName,
+          column: c.columnName,
+          details: 'Dropped during SQLite table rebuild',
+          sql: `-- Dropped during SQLite table rebuild: ${dialect.quote(c.columnName)}`,
+        });
+      }
+      continue;
     }
+
+    const quotedTable = quoteTableName(model.tableName, provider);
+    const dropStatement = `ALTER TABLE ${quotedTable} DROP COLUMN ${dialect.quote(c.columnName)}`;
+    let sql = `-- ${dropStatement}`;
+    if (allowDestructive) {
+      if (provider === 'mssql' && c.defaultValue !== undefined && c.defaultValue.trim() !== '') {
+        const tableIdLiteral = escapeSqlString(model.tableName.replace(/[\[\]"]/g, ''));
+        const colLiteral = escapeSqlString(c.columnName);
+        sql = [
+          'DECLARE @an5_df NVARCHAR(256);',
+          'SELECT @an5_df = dc.name',
+          'FROM sys.default_constraints dc',
+          'JOIN sys.columns col ON dc.parent_object_id = col.object_id AND dc.parent_column_id = col.column_id',
+          `WHERE dc.parent_object_id = OBJECT_ID(N'${tableIdLiteral}') AND col.name = N'${colLiteral}';`,
+          'IF @an5_df IS NOT NULL',
+          `  EXEC(N'ALTER TABLE ${escapeSqlString(quotedTable)} DROP CONSTRAINT ' + QUOTENAME(@an5_df));`,
+          dropStatement,
+        ].join('\n');
+      } else {
+        sql = dropStatement;
+      }
+    }
+
+    ops.push({
+      type: 'DROP_COLUMN',
+      table: model.tableName,
+      column: c.columnName,
+      details: 'Column not in schema',
+      sql,
+      ...(allowDestructive
+        ? { riskWarnings: [`Dropping column ${model.tableName}.${c.columnName} permanently removes its data.`] }
+        : {}),
+    });
   }
+}
+
+function isReservedMigrationTable(rawTableName: string): boolean {
+  const parts = rawTableName
+    .replace(/["`]/g, '')
+    .split('.')
+    .map(part => part.trim().replace(/^\[|\]$/g, ''))
+    .filter(Boolean);
+  const bare = (parts[parts.length - 1] ?? rawTableName).toLowerCase();
+  return bare === '_an5_migrations' || bare.startsWith('sqlite_');
 }
 
 export async function generateDiff(
@@ -1399,8 +1544,10 @@ export async function generateDiff(
   introspectViewDefinition?: (viewName: string) => Promise<string | null>,
   provider: Provider = DEFAULT_PROVIDER,
   defaultSchema?: string,
+  options: GenerateDiffOptions = {},
 ): Promise<MigrationOp[]> {
   const dialect = dialectFor(provider);
+  const allowDestructive = Boolean(options.allowDestructive);
   const identityName = (raw: string) => tableIdentityName(
     raw,
     provider === 'postgres' || provider === 'mysql' ? defaultSchema : undefined,
@@ -1436,9 +1583,11 @@ export async function generateDiff(
     if (dbTableIdentities.has(identityName(model.tableName))) {
       const dbColumns = await introspectTable(model.tableName);
       const artifacts = introspectArtifacts ? await introspectArtifacts(model.tableName) : undefined;
-      generateColumnDiff(model, dbColumns, ops, provider, {
+      const tableOps: MigrationOp[] = [];
+      generateColumnDiff(model, dbColumns, tableOps, provider, {
         ...(artifacts !== undefined ? { artifacts } : {}),
         existingTableNames: dbTableIdentities,
+        ...(allowDestructive ? { allowDestructive: true } : {}),
       });
       if (artifacts) {
         // A new `@unique` column already carries its UNIQUE in the ADD COLUMN
@@ -1454,18 +1603,32 @@ export async function generateDiff(
           indexes: artifacts.indexes ?? [],
           uniqueConstraints: [...(artifacts.uniqueConstraints ?? []), ...addedUniqueNames],
           ...(artifacts.uniqueColumnSets !== undefined ? { uniqueColumnSets: artifacts.uniqueColumnSets } : {}),
-        }, ops, provider);
+        }, tableOps, provider, allowDestructive);
+      }
+      if (allowDestructive) {
+        // Drop stale indexes and unique constraints before altering or dropping columns that back them.
+        const dropConstraintOps = tableOps.filter(op => op.type === 'DROP_INDEX' || op.type === 'DROP_UNIQUE');
+        const remainingTableOps = tableOps.filter(op => op.type !== 'DROP_INDEX' && op.type !== 'DROP_UNIQUE');
+        ops.push(...dropConstraintOps, ...remainingTableOps);
+      } else {
+        ops.push(...tableOps);
       }
     }
   }
 
+  const dropTableOps: MigrationOp[] = [];
   for (const tableName of dbTables) {
+    if (isReservedMigrationTable(tableName)) continue;
     if (!schemaTableNames.has(identityName(tableName))) {
-      ops.push({
+      const statement = `DROP TABLE ${quoteTableName(tableName, provider)}`;
+      dropTableOps.push({
         type: 'DROP_TABLE',
         table: tableName,
         details: 'Table not in schema',
-        sql: `-- DROP TABLE ${quoteTableName(tableName, provider)}`,
+        sql: allowDestructive ? statement : `-- ${statement}`,
+        ...(allowDestructive
+          ? { riskWarnings: [`Dropping table ${tableName} permanently removes the table and all its rows.`] }
+          : {}),
       });
     }
   }
@@ -1475,6 +1638,7 @@ export async function generateDiff(
   // not make every diff think it did.
   const dbViewIdentities = new Map(dbViews.map(name => [identityName(name), name]));
   const schemaViewNames = new Set(viewModels.map(view => identityName(view.tableName)));
+  const createViewOps: MigrationOp[] = [];
 
   for (const view of viewModels) {
     const existingName = dbViewIdentities.get(identityName(view.tableName));
@@ -1500,7 +1664,7 @@ export async function generateDiff(
       ? `${dialect.dropView(quotedView)};\n${buildCreateViewSql(view, provider)}`
       : buildCreateViewSql(view, provider);
 
-    ops.push({
+    createViewOps.push({
       type: 'CREATE_VIEW',
       table: view.tableName,
       details: existingName !== undefined ? 'View definition changed' : 'View not in database',
@@ -1509,15 +1673,28 @@ export async function generateDiff(
     });
   }
 
+  const dropViewOps: MigrationOp[] = [];
   for (const viewName of dbViews) {
     if (!schemaViewNames.has(identityName(viewName))) {
-      ops.push({
+      const quotedView = quoteTableName(viewName, provider);
+      const dropSql = provider === 'mssql' ? `DROP VIEW ${quotedView}` : dialect.dropView(quotedView);
+      dropViewOps.push({
         type: 'DROP_VIEW',
         table: viewName,
         details: 'View not in schema',
-        sql: `-- DROP VIEW ${quoteTableName(viewName, provider)}`,
+        sql: allowDestructive ? dropSql : `-- DROP VIEW ${quotedView}`,
+        ...(allowDestructive
+          ? { riskWarnings: [`Dropping view ${viewName} removes the database view.`] }
+          : {}),
       });
     }
+  }
+
+  if (allowDestructive) {
+    // Drop orphan views before dropping tables they may depend on, and create/update schema views last.
+    ops.push(...dropViewOps, ...dropTableOps, ...createViewOps);
+  } else {
+    ops.push(...dropTableOps, ...createViewOps, ...dropViewOps);
   }
 
   return ops;
@@ -1594,8 +1771,9 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
       continue;
     }
     if (op.type === 'DROP_VIEW') {
-      // Its up SQL is a commented `DROP VIEW`; dropping a view is never automatic,
-      // so there is nothing to undo here.
+      if (op.sql && !op.sql.trim().startsWith('--')) {
+        lines.push(`-- Manual rollback required for ${op.type}: ${op.table}`);
+      }
       continue;
     }
     if (op.type === 'ADD_COLUMN' && op.column) {
@@ -1852,6 +2030,20 @@ export function parseRollbackSelection(args: string[], applied: AppliedMigration
     throw new Error(`Requested ${count} rollback steps, but only ${applied.length} ${available} applied.`);
   }
   return { count, label: `${count} migration${count === 1 ? '' : 's'}` };
+}
+
+export function parseDiffCommandOptions(args: string[]): DiffCommandOptions {
+  let allowDestructive = false;
+
+  for (const arg of args) {
+    if (arg === '--allow-destructive') {
+      allowDestructive = true;
+    } else {
+      throw new Error(`Unknown migration option: ${arg}; use --allow-destructive to emit executable DROP SQL`);
+    }
+  }
+
+  return { allowDestructive };
 }
 
 export function parseMigrationCommandOptions(args: string[]): MigrationCommandOptions {

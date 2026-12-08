@@ -651,7 +651,15 @@ async function introspectTableArtifacts(tableName) {
 }
 // ─── Diff Engine ─────────────────────────────────────────────────────────────
 // ─── Commands ────────────────────────────────────────────────────────────────
-async function cmdDiff() {
+const DESTRUCTIVE_OP_TYPES = new Set([
+    'DROP_COLUMN',
+    'DROP_TABLE',
+    'DROP_VIEW',
+    'DROP_INDEX',
+    'DROP_UNIQUE',
+]);
+async function cmdDiff(args = []) {
+    const { allowDestructive } = (0, migration_core_1.parseDiffCommandOptions)(args);
     console.log('\n🔍 Comparing schema with database...\n');
     const schemaModels = parseSchema();
     const dbTables = await getExistingTables();
@@ -660,26 +668,34 @@ async function cmdDiff() {
     const viewCount = schemaModels.length - modelCount;
     console.log(`Schema: ${modelCount} models, ${viewCount} views`);
     console.log(`Database: ${dbTables.length} tables, ${dbViews.length} views\n`);
-    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema());
+    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive });
     if (ops.length === 0) {
         console.log('✅ Schema is in sync with database.');
         return;
     }
     console.log(`Found ${ops.length} difference(s):\n`);
     for (const op of ops) {
-        console.log(`  ${op.type}: ${op.table}`);
+        console.log(`  ${op.type}: ${op.table}${op.column ? `.${op.column}` : ''}`);
         if (op.details)
             console.log(`    ${op.details}`);
+        for (const warning of op.riskWarnings || []) {
+            console.log(`    WARNING: ${warning}`);
+        }
         if (op.sql)
             console.log(`    SQL: ${op.sql}`);
     }
+    const hasCommentedDrops = !allowDestructive && ops.some(op => DESTRUCTIVE_OP_TYPES.has(op.type));
+    if (hasCommentedDrops) {
+        console.log('\n💡 Destructive drop statements are commented out by default. Re-run with --allow-destructive to emit executable DROP SQL.');
+    }
 }
-async function cmdGenerate() {
+async function cmdGenerate(args = []) {
+    const { allowDestructive } = (0, migration_core_1.parseDiffCommandOptions)(args);
     console.log('\n📝 Generating migration file...\n');
     const schemaModels = parseSchema();
     const dbTables = await getExistingTables();
     const dbViews = await getExistingViews();
-    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema());
+    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive });
     if (ops.length === 0) {
         console.log('No migrations needed.');
         return;
@@ -688,6 +704,13 @@ async function cmdGenerate() {
     const content = (0, migration_core_1.buildMigrationFile)(timestamp, ops, migrationProvider);
     const filepath = writeNewMigrationFile(migrationsDir, timestamp, content);
     console.log(`✅ Migration written to: ${filepath}`);
+    const destructiveOps = ops.filter(op => DESTRUCTIVE_OP_TYPES.has(op.type));
+    if (allowDestructive && destructiveOps.length > 0) {
+        console.log(`⚠️  Included ${destructiveOps.length} executable destructive operation(s); review carefully before running db:migrate:apply.`);
+    }
+    else if (!allowDestructive && destructiveOps.length > 0) {
+        console.log('💡 Destructive drop statements were written as comments. Review the file or re-run with --allow-destructive to emit executable DROP SQL.');
+    }
 }
 function verifyMigrationHistory(appliedRows) {
     const files = new Set(listMigrationFiles());
@@ -919,21 +942,21 @@ async function main() {
     // Checked after the subcommand is known, so a typo gets the usage line instead of
     // a warning about the wrong database.
     if (!MIGRATION_COMMANDS.includes(command)) {
-        console.log('Usage: npx tsx migrate.ts [diff|generate|apply [--preview]|rollback [--preview] [steps|--to file]|status]');
+        console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview]|rollback [--preview] [steps|--to file]|status]');
         process.exitCode = 1;
         return;
     }
-    if (command !== 'apply' && command !== 'rollback' && args.length > 0) {
+    if (command === 'status' && args.length > 0) {
         throw new Error(`${command} does not accept additional arguments.`);
     }
     // Every subcommand needs a supported relational migration dialect.
     refuseUnsupportedMigrationProvider(migrationProvider, process.argv[2] ? `db:migrate:${command}` : 'db:migrate');
     switch (command) {
         case 'diff':
-            await cmdDiff();
+            await cmdDiff(args);
             break;
         case 'generate':
-            await cmdGenerate();
+            await cmdGenerate(args);
             break;
         case 'apply':
             await cmdApply(args);

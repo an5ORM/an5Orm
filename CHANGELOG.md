@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- **Opt-in destructive migration workflow (`--allow-destructive`)** — `db:migrate diff --allow-destructive`, `db:migrate generate --allow-destructive`, and `generateDiff(..., { allowDestructive: true })` now emit executable `DROP INDEX`, `DROP CONSTRAINT`, `DROP COLUMN`, `DROP VIEW`, and `DROP TABLE` DDL across SQL Server, PostgreSQL, MySQL, and SQLite with risk warnings while keeping non-destructive commented drops as the safe default. Stale indexes and unique constraints are dropped before columns, views are dropped before tables, SQL Server column drops remove backing `sys.default_constraints`, SQLite handles inline-unique/PK drops and combined `ALTER COLUMN` rebuilds without recreating stale indexes, `_an5_migrations` is never dropped, and `-- migrate:down` marks destructive operations for manual rollback.
+
+### Added
 - **Multi-provider `db:cleanup` with `--preview` / `--dry-run` across SQL Server, PostgreSQL, MySQL, and SQLite** — extracted `cleanup-core.ts` and added `cleanupProviderError()` in `provider-support.ts` so `db:cleanup` now introspects catalogs, normalizes `@@schema`/`@@map` object names, orders orphan child tables before parent tables, drops blocking foreign keys across dialects (and suspends `PRAGMA foreign_keys` safely on SQLite), preserves `_an5_migrations` and `sqlite_%` internal tables, supports `--preview`/`--dry-run` (rejecting unknown options), and disconnects cleanly. Added `test/cleanup.test.js` covering all four SQL dialects, preview mode, provider refusal, and end-to-end SQLite execution.
 
 ### Added

@@ -184,3 +184,38 @@ test('PostgreSQL ALTER_COLUMN generates DO $$ preflight checks and reversible TY
   );
   assert.equal(colOps.length, 0);
 });
+
+test('PostgreSQL allowDestructive emits executable schema-qualified DROP statements in safe order', async () => {
+  const schema = parseSchemaText(`
+    model Event {
+      id INTEGER @id @default(autoincrement())
+      @@schema("analytics")
+      @@map("events")
+    }
+  `, 'postgres');
+
+  const ops = await generateDiff(
+    schema,
+    ['analytics.events', 'analytics.old_events'],
+    async () => [
+      { columnName: 'id', dataType: 'integer', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'postgres' },
+      { columnName: 'legacy_code', dataType: 'character varying', maxLength: 32, isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+    ],
+    async () => ({ indexes: ['ix_analytics_events_legacy'], uniqueConstraints: ['uq_analytics_events_legacy'] }),
+    ['analytics.old_view'],
+    async () => 'SELECT id FROM analytics.old_events',
+    'postgres',
+    'public',
+    { allowDestructive: true },
+  );
+
+  assert.deepStrictEqual(
+    ops.map((op) => op.type),
+    ['DROP_INDEX', 'DROP_UNIQUE', 'DROP_COLUMN', 'DROP_VIEW', 'DROP_TABLE'],
+  );
+  assert.equal(ops[0].sql, 'DROP INDEX "analytics"."ix_analytics_events_legacy"');
+  assert.equal(ops[1].sql, 'ALTER TABLE "analytics"."events" DROP CONSTRAINT "uq_analytics_events_legacy"');
+  assert.equal(ops[2].sql, 'ALTER TABLE "analytics"."events" DROP COLUMN "legacy_code"');
+  assert.equal(ops[3].sql, 'DROP VIEW IF EXISTS "analytics"."old_view"');
+  assert.equal(ops[4].sql, 'DROP TABLE "analytics"."old_events"');
+});
