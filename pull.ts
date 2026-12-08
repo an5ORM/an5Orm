@@ -141,6 +141,7 @@ async function pull() {
             FROM sys.tables t
             JOIN sys.schemas s ON t.schema_id = s.schema_id
             WHERE t.is_ms_shipped = 0
+              AND t.name <> '_an5_migrations'
             ORDER BY t.name
           `);
 
@@ -152,7 +153,7 @@ async function pull() {
   const existingViewNames: Record<string, string> = {}; // view key -> block name
 
   if (fs.existsSync(schemaDir)) {
-    const files = fs.readdirSync(schemaDir).filter(f => f.endsWith(".an5"));
+    const files = fs.readdirSync(schemaDir).filter(f => f.endsWith(".an5")).sort();
     for (const file of files) {
       const fullPath = path.join(schemaDir, file);
       const text = fs.readFileSync(fullPath, "utf8");
@@ -216,6 +217,7 @@ async function pull() {
   for (const table of tables) {
     const { tableName, schemaName, tableSql } = table;
     const tableKey = qualifiedBlockKey(tableName, schemaName, defaultSchema);
+    const mssqlObjectName = schemaName ? `${schemaName}.${tableName}` : tableName;
     console.log(`Introspecting table [${tableKey}]...`);
 
     // Get columns
@@ -314,7 +316,7 @@ async function pull() {
               LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
               WHERE c.object_id = OBJECT_ID(@p_0)
               ORDER BY c.column_id
-            `, tableName);
+            `, mssqlObjectName);
 
     // Get indexes
     const indexGroups: Record<string, { isUnique: boolean; isPrimaryKey: boolean; columns: string[] }> = {};
@@ -410,7 +412,7 @@ async function pull() {
         JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
         WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
         ORDER BY i.name, ic.key_ordinal
-      `, tableName);
+      `, mssqlObjectName);
 
       for (const idx of indexes) {
         if (!indexGroups[idx.indexName]) {
@@ -773,14 +775,19 @@ async function pull() {
   }
 
   console.log("✅ Database schema pulling completed successfully.");
-  if (_adapter) {
-    await _adapter.$disconnect();
-    _adapter = null;
-  }
-  process.exit(0);
 }
 
-pull().catch((err) => {
-  console.error("❌ Pull failed:", err);
-  process.exit(1);
-});
+pull()
+  .finally(async () => {
+    if (_adapter) {
+      await _adapter.$disconnect().catch(() => undefined);
+      _adapter = null;
+    }
+  })
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error("❌ Pull failed:", err);
+    process.exit(1);
+  });

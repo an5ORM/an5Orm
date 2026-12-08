@@ -629,3 +629,101 @@ test('no provider emits T-SQL syntax it does not own', () => {
     assert.doesNotMatch(sql, /sys\.|OBJECT_ID|NOLOCK|IDENTITY\(1,1\)|TOP \(/i, provider);
   }
 });
+
+test('parsePushOptions handles dry-run, preview, no-snapshot and rejects unknown flags', () => {
+  const { parsePushOptions } = require(path.join(distSrc, 'push-apply.js'));
+  assert.deepEqual(parsePushOptions([]), { dryRun: false, skipSnapshot: false });
+  assert.deepEqual(parsePushOptions(['--dry-run']), { dryRun: true, skipSnapshot: false });
+  assert.deepEqual(parsePushOptions(['--preview', '--no-snapshot']), { dryRun: true, skipSnapshot: true });
+  assert.throws(
+    () => parsePushOptions(['--allow-destructive']),
+    /Unknown option "--allow-destructive"/,
+  );
+});
+
+test('applySchema dry-run does not emit duplicate compound unique ALTER statements on named-constraint dialects', async () => {
+  const { parsePushSchema } = require(path.join(distSrc, 'push-schema.js'));
+  const { applySchema } = require(path.join(distSrc, 'push-apply.js'));
+
+  const sqlTypeByProvider = {
+    mssql: 'NVARCHAR(64)',
+    postgres: 'VARCHAR(64)',
+    mysql: 'VARCHAR(64)',
+    sqlite: 'VARCHAR(64)',
+  };
+
+  for (const provider of ['mssql', 'postgres', 'mysql', 'sqlite']) {
+    const typeName = sqlTypeByProvider[provider];
+    const { models, issues } = parsePushSchema(
+      `model Membership {
+         id       ${typeName} @id
+         tenantId ${typeName}
+         email    ${typeName}
+         @@map("memberships")
+         @@unique([tenantId, email], map: "UQ_memberships_tenant_email")
+       }`,
+      provider,
+    );
+    assert.deepEqual(issues, [], provider);
+
+    const executed = [];
+    // Simulate --dry-run where execute records DDL without mutating the database,
+    // so subsequent catalog queries still see an empty database.
+    const res = await applySchema(models, dialectFor(provider), {
+      query: async () => [],
+      execute: async (sql) => { executed.push(sql); },
+      log: () => {},
+    });
+
+    assert.equal(res.tablesCreated, 1, provider);
+    assert.equal(res.tablesAltered, 0, provider);
+    if (provider === 'sqlite') {
+      assert.equal(executed.length, 2, provider);
+      assert.match(executed[0], /^CREATE TABLE \[memberships\]/);
+      assert.match(executed[1], /^CREATE UNIQUE INDEX \[UQ_memberships_tenant_email\]/);
+      assert.equal(res.uniqueConstraintsAdded, 1, provider);
+    } else {
+      assert.equal(executed.length, 1, `${provider} should only emit CREATE TABLE: ${executed.join(' | ')}`);
+      assert.match(executed[0], /CREATE TABLE/);
+      assert.match(executed[0], /UNIQUE/);
+      assert.equal(res.uniqueConstraintsAdded, 0, provider);
+    }
+  }
+});
+
+test('applySchema increments tablesAltered only when an existing table actually changes', async () => {
+  const { parsePushSchema } = require(path.join(distSrc, 'push-schema.js'));
+  const { applySchema } = require(path.join(distSrc, 'push-apply.js'));
+  const { models, issues } = parsePushSchema(
+    `model Widget {
+       id    INTEGER     @id
+       email VARCHAR(64)
+     }`,
+    'sqlite',
+  );
+  assert.deepEqual(issues, []);
+
+  const noopRes = await applySchema(models, dialectFor('sqlite'), {
+    query: async () => [{ name: 'present' }],
+    execute: async () => {
+      throw new Error('should not execute DDL when table and columns exist');
+    },
+    log: () => {},
+  });
+  assert.equal(noopRes.tablesCreated, 0);
+  assert.equal(noopRes.tablesAltered, 0);
+
+  const alteredSql = [];
+  const alterRes = await applySchema(models, dialectFor('sqlite'), {
+    query: async (sql) => {
+      if (/sqlite_master/.test(sql)) return [{ name: 'widgets' }];
+      if (/name = 'id'/.test(sql)) return [{ name: 'id' }];
+      return [];
+    },
+    execute: async (sql) => { alteredSql.push(sql); },
+    log: () => {},
+  });
+  assert.equal(alterRes.columnsAdded, 1);
+  assert.equal(alterRes.tablesAltered, 1);
+  assert.equal(alteredSql.length, 1);
+});

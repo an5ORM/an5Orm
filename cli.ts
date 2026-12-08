@@ -16,7 +16,7 @@ Commands:
                              Templates: basic (default), rag-vector, api
   dev                        Initialize if needed, push schema, and generate client
   generate, codegen          Generate client code from .an5 schemas
-  db:push, push [--dry-run]  Push schema directly to database (or preview DDL)
+  db:push, push [--dry-run | --preview] [--no-snapshot]  Push schema to database (or preview DDL)
   db:pull, pull              Pull database schema into .an5 files
   db:migrate, migrate        Manage database migrations:
     diff [--allow-destructive]      Show differences between schema and database

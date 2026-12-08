@@ -29,6 +29,12 @@ export interface ApplyResult {
     /** How many views were created or replaced. */
     viewsApplied: number;
 }
+export interface PushCommandOptions {
+    dryRun: boolean;
+    skipSnapshot: boolean;
+}
+/** Parses CLI flags for `db:push` and rejects unsupported options before connecting. */
+export declare function parsePushOptions(args: readonly string[]): PushCommandOptions;
 /**
  * Creates whatever the schema has and the database does not.
  *

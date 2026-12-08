@@ -128,6 +128,7 @@ async function pull() {
             FROM sys.tables t
             JOIN sys.schemas s ON t.schema_id = s.schema_id
             WHERE t.is_ms_shipped = 0
+              AND t.name <> '_an5_migrations'
             ORDER BY t.name
           `);
     // Load existing schema files
@@ -137,7 +138,7 @@ async function pull() {
     const viewToFileMap = {}; // view name (bare and qualified) -> fileName
     const existingViewNames = {}; // view key -> block name
     if (fs_1.default.existsSync(schemaDir)) {
-        const files = fs_1.default.readdirSync(schemaDir).filter(f => f.endsWith(".an5"));
+        const files = fs_1.default.readdirSync(schemaDir).filter(f => f.endsWith(".an5")).sort();
         for (const file of files) {
             const fullPath = path_1.default.join(schemaDir, file);
             const text = fs_1.default.readFileSync(fullPath, "utf8");
@@ -196,6 +197,7 @@ async function pull() {
     for (const table of tables) {
         const { tableName, schemaName, tableSql } = table;
         const tableKey = (0, pull_schema_1.qualifiedBlockKey)(tableName, schemaName, defaultSchema);
+        const mssqlObjectName = schemaName ? `${schemaName}.${tableName}` : tableName;
         console.log(`Introspecting table [${tableKey}]...`);
         // Get columns
         const columns = isSqlite
@@ -286,7 +288,7 @@ async function pull() {
               LEFT JOIN sys.default_constraints d ON c.default_object_id = d.object_id
               WHERE c.object_id = OBJECT_ID(@p_0)
               ORDER BY c.column_id
-            `, tableName);
+            `, mssqlObjectName);
         // Get indexes
         const indexGroups = {};
         if (isSqlite) {
@@ -379,7 +381,7 @@ async function pull() {
         JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
         WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
         ORDER BY i.name, ic.key_ordinal
-      `, tableName);
+      `, mssqlObjectName);
             for (const idx of indexes) {
                 if (!indexGroups[idx.indexName]) {
                     indexGroups[idx.indexName] = {
@@ -716,13 +718,18 @@ async function pull() {
         console.warn(`   Run 'npm --prefix an5Agent run rag:index' manually to build vector store.`);
     }
     console.log("✅ Database schema pulling completed successfully.");
+}
+pull()
+    .finally(async () => {
     if (_adapter) {
-        await _adapter.$disconnect();
+        await _adapter.$disconnect().catch(() => undefined);
         _adapter = null;
     }
+})
+    .then(() => {
     process.exit(0);
-}
-pull().catch((err) => {
+})
+    .catch((err) => {
     console.error("❌ Pull failed:", err);
     process.exit(1);
 });

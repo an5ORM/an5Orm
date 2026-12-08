@@ -343,3 +343,110 @@ test('the SQLite dialect is the one an SQLite connection string selects', () => 
   assert.equal(detectProvider('sqlite://./app.db'), 'sqlite');
   assert.equal(dialectFor(detectProvider('sqlite://./app.db')).provider, 'sqlite');
 });
+
+maybe('dist/push.js CLI supports --dry-run/--preview, SQLite snapshots, --no-snapshot, and rejects bad flags', () => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const pushScript = path.join(__dirname, '..', 'dist', 'push.js');
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-push-cli-'));
+  const schemaDir = path.join(workDir, 'schema');
+  const dbPath = path.join(workDir, 'app.sqlite');
+  fs.mkdirSync(schemaDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(workDir, 'an5Orm.config.js'),
+    `module.exports = {
+  connectionString: ${JSON.stringify(`sqlite:${dbPath}`)},
+  schemaDir: './schema',
+};\n`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(schemaDir, 'core.an5'),
+    `model Widget {
+  id   INTEGER     @id @default(autoincrement())
+  sku  VARCHAR(64) @unique
+  name TEXT
+  @@map("widgets")
+  @@unique([sku, name], map: "UQ_widgets_sku_name")
+  @@index([name])
+}
+`,
+    'utf8',
+  );
+
+  const runCli = (args, extraEnv = {}) =>
+    execFileSync(process.execPath, [pushScript, ...args], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '', ...extraEnv },
+    });
+
+  try {
+    // 1. Unknown option fails before connecting.
+    const bad = spawnSync(process.execPath, [pushScript, '--unknown-flag'], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
+    assert.notEqual(bad.status, 0);
+    assert.match(`${bad.stdout}\n${bad.stderr}`, /Unknown option "--unknown-flag"/);
+
+    // 2. --preview / --dry-run emits DDL without creating tables or snapshots.
+    const previewOut = runCli(['--preview']);
+    assert.match(previewOut, /Previewing schema changes \(dry-run\)/);
+    assert.match(previewOut, /\[dry-run\] CREATE TABLE \[widgets\]/);
+    assert.match(previewOut, /\[dry-run\] CREATE UNIQUE INDEX \[UQ_widgets_sku_name\]/);
+    assert.match(previewOut, /\[dry-run\] CREATE INDEX \[IX_widgets_name\]/);
+    assert.match(previewOut, /Dry-run preview complete \(3 statement\(s\) would be applied\)/);
+    assert.equal(fs.existsSync(path.join(workDir, '.an5', 'snapshots')), false);
+
+    const dbPreviewCheck = new SQLite(dbPath);
+    try {
+      const tablesAfterPreview = dbPreviewCheck
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all();
+      assert.deepEqual(tablesAfterPreview, []);
+    } finally {
+      dbPreviewCheck.close();
+    }
+    fs.rmSync(dbPath, { force: true });
+
+    // 3. First real push creates table, unique index, and regular index without snapshotting a non-existent file.
+    const pushOut1 = runCli([]);
+    assert.match(pushOut1, /Database push completed/);
+    assert.match(pushOut1, /1 table\(s\) created/);
+    assert.equal(fs.existsSync(path.join(workDir, '.an5', 'snapshots')), false);
+
+    const dbCheck = new SQLite(dbPath, { fileMustExist: true });
+    try {
+      const tablesAfterPush = dbCheck
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all()
+        .map((r) => r.name);
+      assert.deepEqual(tablesAfterPush, ['widgets']);
+    } finally {
+      dbCheck.close();
+    }
+
+    // 4. Subsequent push with --no-snapshot skips creating a backup snapshot.
+    runCli(['--no-snapshot']);
+    assert.equal(fs.existsSync(path.join(workDir, '.an5', 'snapshots')), false);
+
+    // 5. Subsequent push without --no-snapshot creates a SQLite backup snapshot.
+    const pushOut2 = runCli([]);
+    assert.match(pushOut2, /Saved SQLite snapshot:/);
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    const snaps = fs.readdirSync(snapDir).filter((f) => f.endsWith('.bak'));
+    assert.equal(snaps.length, 1);
+
+    // 6. Google Sheets refuses DDL cleanly.
+    const sheets = spawnSync(process.execPath, [pushScript], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: 'googlesheets://spreadsheet-id' },
+    });
+    assert.notEqual(sheets.status, 0);
+    assert.match(`${sheets.stdout}\n${sheets.stderr}`, /has nothing to create for Google Sheets/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

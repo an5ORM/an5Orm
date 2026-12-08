@@ -41,6 +41,27 @@ export interface ApplyResult {
   viewsApplied: number;
 }
 
+export interface PushCommandOptions {
+  dryRun: boolean;
+  skipSnapshot: boolean;
+}
+
+/** Parses CLI flags for `db:push` and rejects unsupported options before connecting. */
+export function parsePushOptions(args: readonly string[]): PushCommandOptions {
+  let dryRun = false;
+  let skipSnapshot = false;
+  for (const arg of args) {
+    if (arg === '--dry-run' || arg === '--preview') {
+      dryRun = true;
+    } else if (arg === '--no-snapshot') {
+      skipSnapshot = true;
+    } else {
+      throw new Error(`Unknown option "${arg}". Supported options: --dry-run, --preview, --no-snapshot.`);
+    }
+  }
+  return { dryRun, skipSnapshot };
+}
+
 /**
  * Creates whatever the schema has and the database does not.
  *
@@ -80,6 +101,7 @@ export async function applySchema(
     }));
 
     const tableExists = (await db.query(dialect.tableExists(tableName))).length > 0;
+    let existingTableChanged = false;
 
     if (!tableExists) {
       db.log(`Creating table ${sqlTableName}...`);
@@ -106,6 +128,7 @@ export async function applySchema(
         db.log(`Adding column ${dialect.quote(field.name)} to table ${sqlTableName}...`);
         await db.execute(dialect.addColumn(sqlTableName, field));
         result.columnsAdded += 1;
+        existingTableChanged = true;
         // A new `@unique` column needs its unique too, and on SQLite/MySQL that cannot
         // ride along with ADD COLUMN (SQLite refuses ADD ... UNIQUE; MySQL rejects
         // inline `CONSTRAINT <name> UNIQUE`).
@@ -126,22 +149,26 @@ export async function applySchema(
           }
         }
       }
-      result.tablesAltered += 1;
     }
 
-    // Unique constraints that are not part of the column definitions above.
-    for (const entry of compoundUniques) {
-      if (await hasUniqueConstraint(db, dialect, tableName, entry.name)) continue;
-      const quoted = dialect.quote(entry.name);
-      if (dialect.supportsNamedUniqueConstraint) {
-        db.log(`Adding compound unique constraint ${quoted} to table ${sqlTableName}...`);
-        await db.execute(dialect.addUniqueConstraint(quoted, sqlTableName, quoteFields(entry.fields)));
-      } else {
-        db.log(`Creating unique index ${quoted} on table ${sqlTableName}...`);
-        await db.execute(dialect.createUniqueIndex(quoted, sqlTableName, quoteFields(entry.fields)));
-        result.indexesCreated += 1;
+    // Compound unique constraints are already embedded inside `CREATE TABLE` when
+    // the dialect supports named table constraints; re-checking the catalog here
+    // would emit duplicate `ALTER TABLE ... ADD CONSTRAINT` DDL in dry-run mode.
+    if (tableExists || !dialect.supportsNamedUniqueConstraint) {
+      for (const entry of compoundUniques) {
+        if (await hasUniqueConstraint(db, dialect, tableName, entry.name)) continue;
+        const quoted = dialect.quote(entry.name);
+        if (dialect.supportsNamedUniqueConstraint) {
+          db.log(`Adding compound unique constraint ${quoted} to table ${sqlTableName}...`);
+          await db.execute(dialect.addUniqueConstraint(quoted, sqlTableName, quoteFields(entry.fields)));
+        } else {
+          db.log(`Creating unique index ${quoted} on table ${sqlTableName}...`);
+          await db.execute(dialect.createUniqueIndex(quoted, sqlTableName, quoteFields(entry.fields)));
+          result.indexesCreated += 1;
+        }
+        result.uniqueConstraintsAdded += 1;
+        if (tableExists) existingTableChanged = true;
       }
-      result.uniqueConstraintsAdded += 1;
     }
 
     for (const [idx, directive] of model.indexes.entries()) {
@@ -157,6 +184,11 @@ export async function applySchema(
         }),
       );
       result.indexesCreated += 1;
+      if (tableExists) existingTableChanged = true;
+    }
+
+    if (tableExists && existingTableChanged) {
+      result.tablesAltered += 1;
     }
   }
 

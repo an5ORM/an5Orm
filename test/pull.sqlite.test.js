@@ -68,6 +68,12 @@ maybeLive('db:pull introspects SQLite tables, indexes, defaults, and views into 
   const db = new SQLite(dbPath);
   try {
     db.exec(`
+      CREATE TABLE _an5_migrations (
+        id TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
+        appliedAt TEXT NOT NULL
+      );
+      INSERT INTO _an5_migrations (id, checksum, appliedAt) VALUES ('001_init.sql', 'abc', '2026-01-01T00:00:00Z');
       CREATE TABLE widgets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         sku VARCHAR(64) NOT NULL UNIQUE,
@@ -123,6 +129,7 @@ maybeLive('db:pull introspects SQLite tables, indexes, defaults, and views into 
     assert.match(pulled, /@@index\(\[status\]\)/);
     assert.match(pulled, /view ActiveWidget \{/);
     assert.match(pulled, /@@map\("active_widgets"\)/);
+    assert.doesNotMatch(pulled, /_an5_migrations/);
 
     // Pulled schema must parse cleanly for sqlite.
     const parsed = await new SchemaParser(schemaDir, 'sqlite').parse();
@@ -140,4 +147,12 @@ maybeLive('db:pull introspects SQLite tables, indexes, defaults, and views into 
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('pull.ts excludes _an5_migrations and qualifies SQL Server OBJECT_ID lookups by schema', () => {
+  const pullSource = fs.readFileSync(path.join(__dirname, '..', 'pull.ts'), 'utf8');
+  assert.match(pullSource, /t\.is_ms_shipped = 0[\s\S]*t\.name <> '_an5_migrations'/);
+  assert.match(pullSource, /const mssqlObjectName = schemaName \? `\$\{schemaName\}\.\$\{tableName\}` : tableName;/);
+  assert.match(pullSource, /WHERE c\.object_id = OBJECT_ID\(@p_0\)[\s\S]*mssqlObjectName\);/);
+  assert.match(pullSource, /WHERE i\.object_id = OBJECT_ID\(@p_0\)[\s\S]*mssqlObjectName\);/);
 });

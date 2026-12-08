@@ -27,10 +27,7 @@ async function getDb() {
     }
     return _adapter;
 }
-const args = process.argv.slice(2);
-const dryRun = args.includes('--dry-run') || args.includes('--preview');
-const skipSnapshot = args.includes('--no-snapshot');
-function snapshotSqliteIfNeeded(connectionString) {
+function snapshotSqliteIfNeeded(connectionString, dryRun, skipSnapshot) {
     if (dryRun || skipSnapshot)
         return undefined;
     const match = connectionString.match(/^(?:sqlite|file):(?:\/\/)?(.+)$/i);
@@ -62,6 +59,7 @@ function snapshotSqliteIfNeeded(connectionString) {
     return path_1.default.relative(rootDir, snapPath);
 }
 async function push() {
+    const { dryRun, skipSnapshot } = (0, push_apply_1.parsePushOptions)(process.argv.slice(2));
     const dialect = (0, dialect_1.dialectFor)(provider);
     // Google Sheets is a grid of cells, not tables: there is no DDL to send and
     // nothing to create. Say that instead of failing inside the driver.
@@ -70,11 +68,15 @@ async function push() {
             '   range of cells, not a table, so there is no DDL to send.\n' +
             '   Write rows through the adapter instead — the header row appears on the\n' +
             '   first insert.');
-        process.exit(1);
+        process.exitCode = 1;
+        return;
     }
     let schemaText = "";
     if (fs_1.default.existsSync(schemaDir)) {
-        const files = fs_1.default.readdirSync(schemaDir).filter(f => f.endsWith(".an5"));
+        const files = fs_1.default.readdirSync(schemaDir).filter(f => f.endsWith(".an5")).sort();
+        if (files.length === 0) {
+            throw new Error(`No .an5 schema files found in ${schemaDir}.`);
+        }
         for (const file of files) {
             schemaText += fs_1.default.readFileSync(path_1.default.join(schemaDir, file), "utf8") + "\n";
         }
@@ -85,8 +87,7 @@ async function push() {
             schemaText = fs_1.default.readFileSync(schemaPath, "utf8");
         }
         else {
-            console.error(`No schema found in ${schemaDir} or schema.an5`);
-            process.exit(1);
+            throw new Error(`No schema found in ${schemaDir} or schema.an5`);
         }
     }
     const { models, views, issues } = (0, push_schema_1.parsePushSchema)(schemaText, provider);
@@ -94,7 +95,7 @@ async function push() {
         throw new field_types_1.FieldTypeError(provider, issues);
     console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${field_types_1.PROVIDER_LABELS[provider]})...`);
     const connStr = (0, config_1.resolveConnectionString)(config, process.env, 'db:push');
-    const snapshotRel = snapshotSqliteIfNeeded(connStr);
+    const snapshotRel = snapshotSqliteIfNeeded(connStr, dryRun, skipSnapshot);
     if (snapshotRel) {
         console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
     }
@@ -113,7 +114,7 @@ async function push() {
     }, views);
     if (dryRun) {
         console.log(`✅ Dry-run preview complete (${dryRunCount} statement(s) would be applied).`);
-        process.exit(0);
+        return;
     }
     if (result.tablesCreated > 0)
         console.log(`   ${result.tablesCreated} table(s) created.`);
@@ -126,9 +127,17 @@ async function push() {
     if (result.viewsApplied > 0)
         console.log(`   ${result.viewsApplied} view(s) created or replaced.`);
     console.log("✅ Database push completed.");
-    process.exit(0);
 }
-push().catch((err) => {
+push()
+    .finally(async () => {
+    if (_adapter) {
+        await _adapter.$disconnect().catch(() => undefined);
+    }
+})
+    .then(() => {
+    process.exit(process.exitCode ?? 0);
+})
+    .catch((err) => {
     // A field type error carries one line per offending field; the message alone
     // would name the provider without saying which fields to fix.
     if (err instanceof field_types_1.FieldTypeError) {

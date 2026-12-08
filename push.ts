@@ -5,7 +5,7 @@ import { An5Adapter } from "@an5/adapters";
 import { formatIssues, loadConfig, providerFromConfig, resolveConnectionString } from "./generator/src/config";
 import { FieldTypeError, PROVIDER_LABELS } from "./generator/src/field-types";
 import { dialectFor } from "./generator/src/dialect";
-import { applySchema } from "./generator/src/push-apply";
+import { applySchema, parsePushOptions } from "./generator/src/push-apply";
 import { parsePushSchema } from "./generator/src/push-schema";
 
 const rootDir = process.cwd();
@@ -27,11 +27,7 @@ async function getDb(): Promise<An5Adapter> {
   return _adapter;
 }
 
-const args = process.argv.slice(2);
-const dryRun = args.includes('--dry-run') || args.includes('--preview');
-const skipSnapshot = args.includes('--no-snapshot');
-
-function snapshotSqliteIfNeeded(connectionString: string): string | undefined {
+function snapshotSqliteIfNeeded(connectionString: string, dryRun: boolean, skipSnapshot: boolean): string | undefined {
   if (dryRun || skipSnapshot) return undefined;
   const match = connectionString.match(/^(?:sqlite|file):(?:\/\/)?(.+)$/i);
   if (!match) return undefined;
@@ -57,6 +53,7 @@ function snapshotSqliteIfNeeded(connectionString: string): string | undefined {
 }
 
 async function push() {
+  const { dryRun, skipSnapshot } = parsePushOptions(process.argv.slice(2));
   const dialect = dialectFor(provider);
 
   // Google Sheets is a grid of cells, not tables: there is no DDL to send and
@@ -68,12 +65,16 @@ async function push() {
         '   Write rows through the adapter instead — the header row appears on the\n' +
         '   first insert.',
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   let schemaText = "";
   if (fs.existsSync(schemaDir)) {
-    const files = fs.readdirSync(schemaDir).filter(f => f.endsWith(".an5"));
+    const files = fs.readdirSync(schemaDir).filter(f => f.endsWith(".an5")).sort();
+    if (files.length === 0) {
+      throw new Error(`No .an5 schema files found in ${schemaDir}.`);
+    }
     for (const file of files) {
       schemaText += fs.readFileSync(path.join(schemaDir, file), "utf8") + "\n";
     }
@@ -82,8 +83,7 @@ async function push() {
     if (fs.existsSync(schemaPath)) {
       schemaText = fs.readFileSync(schemaPath, "utf8");
     } else {
-      console.error(`No schema found in ${schemaDir} or schema.an5`);
-      process.exit(1);
+      throw new Error(`No schema found in ${schemaDir} or schema.an5`);
     }
   }
 
@@ -93,7 +93,7 @@ async function push() {
   console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${PROVIDER_LABELS[provider]})...`);
 
   const connStr = resolveConnectionString(config, process.env, 'db:push');
-  const snapshotRel = snapshotSqliteIfNeeded(connStr);
+  const snapshotRel = snapshotSqliteIfNeeded(connStr, dryRun, skipSnapshot);
   if (snapshotRel) {
     console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
   }
@@ -114,7 +114,7 @@ async function push() {
 
   if (dryRun) {
     console.log(`✅ Dry-run preview complete (${dryRunCount} statement(s) would be applied).`);
-    process.exit(0);
+    return;
   }
 
   if (result.tablesCreated > 0) console.log(`   ${result.tablesCreated} table(s) created.`);
@@ -124,21 +124,29 @@ async function push() {
   if (result.viewsApplied > 0) console.log(`   ${result.viewsApplied} view(s) created or replaced.`);
 
   console.log("✅ Database push completed.");
-  process.exit(0);
 }
 
-push().catch((err) => {
-  // A field type error carries one line per offending field; the message alone
-  // would name the provider without saying which fields to fix.
-  if (err instanceof FieldTypeError) {
-    console.error(`❌ ${err.message}:`);
-    console.error(formatIssues(err.issues));
-  } else {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`❌ Push failed: ${msg}`);
-    if (/connectionString|DATABASE_URL|connection/i.test(msg)) {
-      console.error('💡 Tip: Run "npx @an5/orm init" for a zero-config SQLite sandbox, or set DATABASE_URL in .env.');
+push()
+  .finally(async () => {
+    if (_adapter) {
+      await _adapter.$disconnect().catch(() => undefined);
     }
-  }
-  process.exit(1);
-});
+  })
+  .then(() => {
+    process.exit(process.exitCode ?? 0);
+  })
+  .catch((err) => {
+    // A field type error carries one line per offending field; the message alone
+    // would name the provider without saying which fields to fix.
+    if (err instanceof FieldTypeError) {
+      console.error(`❌ ${err.message}:`);
+      console.error(formatIssues(err.issues));
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`❌ Push failed: ${msg}`);
+      if (/connectionString|DATABASE_URL|connection/i.test(msg)) {
+        console.error('💡 Tip: Run "npx @an5/orm init" for a zero-config SQLite sandbox, or set DATABASE_URL in .env.');
+      }
+    }
+    process.exit(1);
+  });
