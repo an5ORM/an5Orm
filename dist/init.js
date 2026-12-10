@@ -8,74 +8,75 @@ exports.runDev = runDev;
 const child_process_1 = require("child_process");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
+const config_1 = require("./generator/src/config");
 const TEMPLATES = {
     basic: {
         'User.an5': `model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  name      String?
+  id        TEXT     @id @default(uuid())
+  email     TEXT     @unique
+  name      TEXT?
   posts     Post[]
-  createdAt DateTime @default(now())
+  createdAt DATETIME @default(now())
 }
 `,
         'Post.an5': `model Post {
-  id        String   @id @default(uuid())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  authorId  String
+  id        TEXT     @id @default(uuid())
+  title     TEXT
+  content   TEXT?
+  published BOOLEAN  @default(false)
+  authorId  TEXT
   author    User     @relation(fields: [authorId], references: [id])
-  createdAt DateTime @default(now())
+  createdAt DATETIME @default(now())
 }
 `,
     },
     'rag-vector': {
         'Document.an5': `model Document {
-  id        String          @id @default(uuid())
-  title     String
-  source    String?
+  id        TEXT            @id @default(uuid())
+  title     TEXT
+  source    TEXT?
   chunks    DocumentChunk[]
-  createdAt DateTime        @default(now())
+  createdAt DATETIME        @default(now())
 }
 `,
         'DocumentChunk.an5': `model DocumentChunk {
-  id         String   @id @default(uuid())
-  documentId String
-  document   Document @relation(fields: [documentId], references: [id])
-  content    String
-  embedding  Vector(1536)
-  createdAt  DateTime @default(now())
+  id         TEXT         @id @default(uuid())
+  documentId TEXT
+  document   Document     @relation(fields: [documentId], references: [id])
+  content    TEXT
+  embedding  VECTOR(1536)
+  createdAt  DATETIME     @default(now())
 }
 `,
     },
     api: {
         'User.an5': `model User {
-  id        String    @id @default(uuid())
-  email     String    @unique
-  name      String?
-  role      String    @default("member")
+  id        TEXT      @id @default(uuid())
+  email     TEXT      @unique
+  name      TEXT?
+  role      TEXT      @default("member")
   sessions  Session[]
   items     Item[]
-  createdAt DateTime  @default(now())
+  createdAt DATETIME  @default(now())
 }
 `,
         'Session.an5': `model Session {
-  id        String   @id @default(uuid())
-  token     String   @unique
-  userId    String
+  id        TEXT     @id @default(uuid())
+  token     TEXT     @unique
+  userId    TEXT
   user      User     @relation(fields: [userId], references: [id])
-  expiresAt DateTime
-  createdAt DateTime @default(now())
+  expiresAt DATETIME
+  createdAt DATETIME @default(now())
 }
 `,
         'Item.an5': `model Item {
-  id          String   @id @default(uuid())
-  title       String
-  description String?
-  status      String   @default("draft")
-  ownerId     String
+  id          TEXT     @id @default(uuid())
+  title       TEXT
+  description TEXT?
+  status      TEXT     @default("draft")
+  ownerId     TEXT
   owner       User     @relation(fields: [ownerId], references: [id])
-  createdAt   DateTime @default(now())
+  createdAt   DATETIME @default(now())
 }
 `,
     },
@@ -109,6 +110,9 @@ function parseFlags(args) {
                 throw new Error(`Unknown template "${val}". Supported templates: ${Object.keys(TEMPLATES).join(', ')}.`);
             }
         }
+        else {
+            throw new Error(`Unknown option "${arg}". Supported options: --template <name>, --force.`);
+        }
     }
     return { template, force };
 }
@@ -126,7 +130,10 @@ function runInit(args, rootDir = process.cwd()) {
   connectionString: process.env.DATABASE_URL || 'sqlite:./dev.sqlite',
   schemaDir: './an5Schema',
   outputs: {
-    typescript: './generated/an5-client',
+    typescript: {
+      outputDir: './generated/an5-client',
+      metadataFile: './generated/an5-client/an5Metadata.ts',
+    },
   },
 };
 `;
@@ -154,11 +161,11 @@ function runInit(args, rootDir = process.cwd()) {
     }
     return created;
 }
-function runSubcommand(scriptPath, args) {
+function runSubcommand(scriptPath, args, cwd) {
     const isTs = scriptPath.endsWith('.ts');
     const runner = isTs ? (process.platform === 'win32' ? 'npx.cmd' : 'npx') : process.execPath;
     const runnerArgs = isTs ? ['tsx', scriptPath, ...args] : [scriptPath, ...args];
-    const result = (0, child_process_1.spawnSync)(runner, runnerArgs, { stdio: 'inherit', env: process.env });
+    const result = (0, child_process_1.spawnSync)(runner, runnerArgs, { cwd, stdio: 'inherit', env: process.env });
     if (result.error)
         throw result.error;
     if ((result.status ?? 0) !== 0) {
@@ -170,8 +177,21 @@ function runDev(args, rootDir, resolveScript) {
     if (!hasConfig) {
         runInit(args, rootDir);
     }
+    else {
+        parseFlags(args);
+    }
     console.log('⚡ Syncing local sandbox database and generating client...');
-    runSubcommand(resolveScript('push'), []);
-    runSubcommand(resolveScript('generator'), []);
-    console.log('🎉 AN5 dev sandbox is ready! Import your generated client from ./generated/an5-client.');
+    runSubcommand(resolveScript('push'), [], rootDir);
+    runSubcommand(resolveScript('generator'), [], rootDir);
+    let clientHint = './generated/an5-client';
+    try {
+        const rel = path_1.default.relative(rootDir, (0, config_1.loadConfig)(rootDir).outputs.typescriptDir);
+        clientHint = rel && !rel.startsWith('..') && !path_1.default.isAbsolute(rel)
+            ? `./${rel.split(path_1.default.sep).join('/')}`
+            : (0, config_1.loadConfig)(rootDir).outputs.typescriptDir;
+    }
+    catch {
+        // Keep the default hint when the config cannot be read.
+    }
+    console.log(`🎉 AN5 dev sandbox is ready! Import your generated client from ${clientHint}.`);
 }

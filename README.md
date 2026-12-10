@@ -43,7 +43,6 @@ module.exports = {
       metadataFile: 'an5Client/typescript/an5Metadata.ts',
     },
     python: {
-      outputDir: 'an5Client/python',
       metadataFile: 'an5Client/python/an5_metadata.py',
     },
     dotnet: {
@@ -73,6 +72,12 @@ DATABASE_URL=sqlserver://localhost:1433;database=mydb;user=sa;password=Secret123
 You can run AN5 commands directly using `npx @an5/orm` (or `npx an5`):
 
 ```bash
+# Initialize a zero-config SQLite sandbox (templates: basic, rag-vector, api)
+npx @an5/orm init --template basic
+
+# Initialize if needed, push schema to SQLite, and generate client
+npx @an5/orm dev
+
 # Generate client code from .an5 schemas
 npx @an5/orm generate
 # or: npx an5 generate

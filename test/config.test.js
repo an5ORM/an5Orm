@@ -225,3 +225,23 @@ test('resolveOutputs resolves every path against the config directory', () => {
   assert.equal(outputs.kotlinDir, path.resolve('/project', 'an5Client/kotlin'));
   assert.equal(outputs.swiftDir, path.resolve('/project', 'an5Client/swift'));
 });
+
+test('loadConfig records explicitly configured output targets and omits configuredOutputs when outputs is absent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-cfg-targets-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'an5Orm.config.js'),
+      "module.exports = { schemaDir: 'an5Schema', outputs: { typescript: { outputDir: 'gen/ts', metadataFile: 'gen/ts/an5Metadata.ts' }, python: { metadataFile: 'gen/py/an5_metadata.py' } } };\n",
+    );
+    const withOutputs = loadConfig(dir);
+    assert.deepEqual(withOutputs.configuredOutputs, ['typescript', 'python']);
+
+    const noOutputsDir = path.join(dir, 'no-outputs');
+    fs.mkdirSync(noOutputsDir);
+    fs.writeFileSync(path.join(noOutputsDir, 'an5Orm.config.js'), "module.exports = { schemaDir: 'an5Schema' };\n");
+    const withoutOutputs = loadConfig(noOutputsDir);
+    assert.equal(withoutOutputs.configuredOutputs, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

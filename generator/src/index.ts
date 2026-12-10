@@ -1,5 +1,6 @@
+import 'dotenv/config';
 import path from 'path';
-import { loadConfig, providerFromConfig, ConfigError, formatIssues } from './config';
+import { loadConfig, providerFromConfig, ConfigError, formatIssues, OutputTarget } from './config';
 import { FieldTypeError, PROVIDER_LABELS } from './field-types';
 import { SchemaParser } from './parser';
 import { CodeGenerator } from './code-generator';
@@ -76,6 +77,8 @@ async function main() {
   const outputKotlinDir = config.outputs.kotlinDir;
   const outputSwiftDir = config.outputs.swiftDir;
   const generateMetadata = config.config.generation.generateMetadata;
+  const allTargets: readonly OutputTarget[] = ['typescript', 'python', 'dotnet', 'golang', 'rust', 'java', 'kotlin', 'swift'];
+  const enabledOutputs = new Set<OutputTarget>(config.configuredOutputs ?? allTargets);
 
   console.log('🚀 Starting ORM generation...');
 
@@ -85,70 +88,90 @@ async function main() {
   console.log(`🗄️  Provider: ${PROVIDER_LABELS[provider]} (${provider})`);
 
   try {
-    clearGeneratedFiles(outputTypesDir, '.ts');
-    clearGeneratedFiles(outputDotnetDir, '.cs');
-    clearGeneratedFiles(outputGolangDir, '.go');
-    clearGeneratedFiles(path.join(outputRustDir, 'src'), '.rs');
-    clearGeneratedFiles(outputJavaDir, '.java');
-    clearGeneratedFiles(outputKotlinDir, '.kt');
-    clearGeneratedFiles(path.join(outputSwiftDir, 'Sources'), '.swift');
-    const pythonDirEarly = path.dirname(outputPythonMetadataPath);
-    clearGeneratedPythonFiles(pythonDirEarly);
-    if (config.config.generation.generateMetadata && fs.existsSync(outputMetadataPath)) {
-      fs.unlinkSync(outputMetadataPath);
+    if (enabledOutputs.has('typescript')) {
+      clearGeneratedFiles(outputTypesDir, '.ts');
+      if (generateMetadata && fs.existsSync(outputMetadataPath)) {
+        fs.unlinkSync(outputMetadataPath);
+      }
+    }
+    if (enabledOutputs.has('dotnet')) clearGeneratedFiles(outputDotnetDir, '.cs');
+    if (enabledOutputs.has('golang')) clearGeneratedFiles(outputGolangDir, '.go');
+    if (enabledOutputs.has('rust')) clearGeneratedFiles(path.join(outputRustDir, 'src'), '.rs');
+    if (enabledOutputs.has('java')) clearGeneratedFiles(outputJavaDir, '.java');
+    if (enabledOutputs.has('kotlin')) clearGeneratedFiles(outputKotlinDir, '.kt');
+    if (enabledOutputs.has('swift')) clearGeneratedFiles(path.join(outputSwiftDir, 'Sources'), '.swift');
+    if (enabledOutputs.has('python')) {
+      const pythonDirEarly = path.dirname(outputPythonMetadataPath);
+      clearGeneratedPythonFiles(pythonDirEarly);
     }
 
     const parser = new SchemaParser(schemaDir, provider);
     const models = await parser.parse();
     console.log(`📦 Parsed ${models.length} models from schema.`);
 
-    const codeGen = new CodeGenerator(outputTypesDir);
-    codeGen.generate(models);
-    console.log(`✨ Generated modular types in ${outputTypesDir}`);
+    if (enabledOutputs.has('typescript')) {
+      const codeGen = new CodeGenerator(outputTypesDir);
+      codeGen.generate(models);
+      console.log(`✨ Generated modular types in ${outputTypesDir}`);
 
-    if (generateMetadata) {
-      const metadataDir = path.dirname(outputMetadataPath);
-      if (!fs.existsSync(metadataDir)) {
-        fs.mkdirSync(metadataDir, { recursive: true });
+      if (generateMetadata) {
+        const metadataDir = path.dirname(outputMetadataPath);
+        if (!fs.existsSync(metadataDir)) {
+          fs.mkdirSync(metadataDir, { recursive: true });
+        }
+        const metadataGen = new MetadataGenerator(outputMetadataPath);
+        metadataGen.generate(models);
+        console.log(`✨ Generated metadata in ${outputMetadataPath}`);
+      } else {
+        console.log('⏭ Skipping metadata (generation.generateMetadata is false)');
       }
-      const metadataGen = new MetadataGenerator(outputMetadataPath);
-      metadataGen.generate(models);
-      console.log(`✨ Generated metadata in ${outputMetadataPath}`);
-    } else {
-      console.log('⏭ Skipping metadata (generation.generateMetadata is false)');
     }
 
-    const pythonDir = path.dirname(outputPythonMetadataPath);
-    if (!fs.existsSync(pythonDir)) {
-      fs.mkdirSync(pythonDir, { recursive: true });
+    if (enabledOutputs.has('python')) {
+      const pythonDir = path.dirname(outputPythonMetadataPath);
+      if (!fs.existsSync(pythonDir)) {
+        fs.mkdirSync(pythonDir, { recursive: true });
+      }
+      const pythonGen = new PythonGenerator(outputPythonMetadataPath);
+      pythonGen.generate(models);
+      console.log(`✨ Generated Python metadata and client models in ${pythonDir}`);
     }
-    const pythonGen = new PythonGenerator(outputPythonMetadataPath);
-    pythonGen.generate(models);
-    console.log(`✨ Generated Python metadata and client models in ${pythonDir}`);
 
-    const dotnetGen = new DotnetGenerator(outputDotnetDir);
-    dotnetGen.generate(models);
-    console.log(`✨ Generated .NET models in ${outputDotnetDir}`);
+    if (enabledOutputs.has('dotnet')) {
+      const dotnetGen = new DotnetGenerator(outputDotnetDir);
+      dotnetGen.generate(models);
+      console.log(`✨ Generated .NET models in ${outputDotnetDir}`);
+    }
 
-    const golangGen = new GolangGenerator(outputGolangDir);
-    golangGen.generate(models);
-    console.log(`✨ Generated Golang models in ${outputGolangDir}`);
+    if (enabledOutputs.has('golang')) {
+      const golangGen = new GolangGenerator(outputGolangDir);
+      golangGen.generate(models);
+      console.log(`✨ Generated Golang models in ${outputGolangDir}`);
+    }
 
-    const rustGen = new RustGenerator(outputRustDir);
-    rustGen.generate(models);
-    console.log(`✨ Generated Rust client in ${outputRustDir}`);
+    if (enabledOutputs.has('rust')) {
+      const rustGen = new RustGenerator(outputRustDir);
+      rustGen.generate(models);
+      console.log(`✨ Generated Rust client in ${outputRustDir}`);
+    }
 
-    const javaGen = new JavaGenerator(outputJavaDir);
-    javaGen.generate(models);
-    console.log(`✨ Generated Java client in ${outputJavaDir}`);
+    if (enabledOutputs.has('java')) {
+      const javaGen = new JavaGenerator(outputJavaDir);
+      javaGen.generate(models);
+      console.log(`✨ Generated Java client in ${outputJavaDir}`);
+    }
 
-    const kotlinGen = new KotlinGenerator(outputKotlinDir);
-    kotlinGen.generate(models);
-    console.log(`✨ Generated Kotlin client in ${outputKotlinDir}`);
+    if (enabledOutputs.has('kotlin')) {
+      const kotlinGen = new KotlinGenerator(outputKotlinDir);
+      kotlinGen.generate(models);
+      console.log(`✨ Generated Kotlin client in ${outputKotlinDir}`);
+    }
 
-    const swiftGen = new SwiftGenerator(outputSwiftDir);
-    swiftGen.generate(models);
-    console.log(`✨ Generated Swift client in ${outputSwiftDir}`);
+    if (enabledOutputs.has('swift')) {
+      const swiftGen = new SwiftGenerator(outputSwiftDir);
+      swiftGen.generate(models);
+      console.log(`✨ Generated Swift client in ${outputSwiftDir}`);
+    }
 
     console.log('✅ ORM generation completed successfully.');
   } catch (error) {

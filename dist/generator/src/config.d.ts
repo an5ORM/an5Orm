@@ -160,6 +160,7 @@ export declare function formatIssues(issues: ReadonlyArray<{
     path: string;
     message: string;
 }>): string;
+export type OutputTarget = 'typescript' | 'python' | 'dotnet' | 'golang' | 'rust' | 'java' | 'kotlin' | 'swift';
 export interface LoadedConfig {
     /** The validated config, with defaults applied. */
     config: An5OrmConfig;
@@ -169,6 +170,12 @@ export interface LoadedConfig {
     outputs: ResolvedOutputs;
     /** Absolute path of the config file, or null when none was found. */
     configPath: string | null;
+    /**
+     * Explicit output targets listed under `outputs` in the config file.
+     * Omitted when no config file exists or `outputs` is omitted/empty, in which
+     * case the generator runs every target for backward compatibility.
+     */
+    configuredOutputs?: readonly OutputTarget[] | undefined;
 }
 /**
  * Finds, loads and validates an5Orm.config.js.

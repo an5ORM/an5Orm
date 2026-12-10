@@ -5,6 +5,9 @@
 ### Added
 - **Java `ModelClient` and `ViewClient` convenience overloads** — `JavaGenerator` (`generator/src/java-generator.ts`) now emits `findMany(Map<String, Object> where)`, no-arg `findFirst()`, and no-arg `count()` on both `ModelClient<T>` and `ViewClient<T>`, plus `createMany(List<T>)` and no-arg `deleteMany()` on `ModelClient<T>`, matching the Kotlin and Swift client surfaces.
 
+### Fixed
+- **`an5 init`, `an5 dev`, and `generate` target/dotenv handling** — `init.ts` now writes a valid `outputs.typescript` object (`{ outputDir, metadataFile }`) in `an5Orm.config.js` instead of a string that `validateConfig()` rejected, updates the `basic`, `rag-vector`, and `api` starter templates to use SQLite-valid column types (`TEXT`, `BOOLEAN`, `DATETIME`, `VECTOR(1536)`), rejects unknown CLI flags, and runs `an5 dev` subcommands inside the target directory while reporting the configured TypeScript output path. `loadConfig()` (`generator/src/config.ts`) now records `configuredOutputs` when `outputs` is specified in `an5Orm.config.js`, and `generator/src/index.ts` loads `.env` via `dotenv/config` and generates only the configured output targets instead of emitting all 8 languages into single-language projects (preserving all-8 generation when `outputs` is omitted or no config file is present).
+
 ## [1.5.1] - 2026-12-08
 
 ### Fixed

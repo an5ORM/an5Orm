@@ -490,6 +490,8 @@ export function formatIssues(issues: ReadonlyArray<{ path: string; message: stri
     .join('\n');
 }
 
+export type OutputTarget = 'typescript' | 'python' | 'dotnet' | 'golang' | 'rust' | 'java' | 'kotlin' | 'swift';
+
 export interface LoadedConfig {
   /** The validated config, with defaults applied. */
   config: An5OrmConfig;
@@ -499,6 +501,12 @@ export interface LoadedConfig {
   outputs: ResolvedOutputs;
   /** Absolute path of the config file, or null when none was found. */
   configPath: string | null;
+  /**
+   * Explicit output targets listed under `outputs` in the config file.
+   * Omitted when no config file exists or `outputs` is omitted/empty, in which
+   * case the generator runs every target for backward compatibility.
+   */
+  configuredOutputs?: readonly OutputTarget[] | undefined;
 }
 
 /**
@@ -542,5 +550,18 @@ export function loadConfig(cwd: string = process.cwd()): LoadedConfig {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const raw = require(configPath);
   const config = validateConfig(raw);
-  return { config, rootDir, outputs: resolveOutputs(config, rootDir), configPath };
+  const rawOutputs =
+    raw && typeof raw === 'object' && !Array.isArray(raw) && raw.outputs && typeof raw.outputs === 'object' && !Array.isArray(raw.outputs)
+      ? (raw.outputs as Record<string, unknown>)
+      : null;
+  const configuredOutputs = rawOutputs
+    ? (Object.keys(OUTPUT_SPEC) as OutputTarget[]).filter((key) => rawOutputs[key] !== undefined)
+    : [];
+  return {
+    config,
+    rootDir,
+    outputs: resolveOutputs(config, rootDir),
+    configPath,
+    ...(configuredOutputs.length > 0 ? { configuredOutputs } : {}),
+  };
 }

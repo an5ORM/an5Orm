@@ -375,5 +375,17 @@ function loadConfig(cwd = process.cwd()) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const raw = require(configPath);
     const config = validateConfig(raw);
-    return { config, rootDir, outputs: resolveOutputs(config, rootDir), configPath };
+    const rawOutputs = raw && typeof raw === 'object' && !Array.isArray(raw) && raw.outputs && typeof raw.outputs === 'object' && !Array.isArray(raw.outputs)
+        ? raw.outputs
+        : null;
+    const configuredOutputs = rawOutputs
+        ? Object.keys(OUTPUT_SPEC).filter((key) => rawOutputs[key] !== undefined)
+        : [];
+    return {
+        config,
+        rootDir,
+        outputs: resolveOutputs(config, rootDir),
+        configPath,
+        ...(configuredOutputs.length > 0 ? { configuredOutputs } : {}),
+    };
 }
