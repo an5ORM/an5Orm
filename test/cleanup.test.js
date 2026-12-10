@@ -33,10 +33,12 @@ function loadSqlite() {
 const SQLite = loadSqlite();
 const maybeSqlite = SQLite ? test : test.skip;
 
-test('parseCleanupOptions supports --preview/--dry-run and rejects unknown flags', () => {
-  assert.deepEqual(parseCleanupOptions([]), { preview: false });
-  assert.deepEqual(parseCleanupOptions(['--preview']), { preview: true });
-  assert.deepEqual(parseCleanupOptions(['--dry-run']), { preview: true });
+test('parseCleanupOptions supports --preview/--dry-run/--no-snapshot and rejects unknown flags', () => {
+  assert.deepEqual(parseCleanupOptions([]), { preview: false, skipSnapshot: false });
+  assert.deepEqual(parseCleanupOptions(['--preview']), { preview: true, skipSnapshot: false });
+  assert.deepEqual(parseCleanupOptions(['--dry-run']), { preview: true, skipSnapshot: false });
+  assert.deepEqual(parseCleanupOptions(['--no-snapshot']), { preview: false, skipSnapshot: true });
+  assert.deepEqual(parseCleanupOptions(['--preview', '--no-snapshot']), { preview: true, skipSnapshot: true });
   assert.throws(() => parseCleanupOptions(['--force']), /Unknown option "--force"/);
   assert.throws(() => parseCleanupOptions(['extra']), /Unknown option "extra"/);
 });
@@ -336,11 +338,31 @@ view ActiveUser {
       dbAfterPreview.close();
     }
 
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    assert.equal(fs.existsSync(snapDir), false, 'Preview must not create a SQLite snapshot');
+
+    // Run with --no-snapshot on a clean extra table? First drop only with default snapshot, then verify --no-snapshot on a new orphan table.
     const cleanupOutput = execFileSync(process.execPath, [cleanupScript], {
       cwd: workDir,
       encoding: 'utf8',
     });
+    assert.match(cleanupOutput, /Saved SQLite snapshot:/);
     assert.match(cleanupOutput, /Cleanup completed/);
+    assert.ok(fs.existsSync(snapDir), 'Default cleanup should create a SQLite snapshot');
+    const snapshotsAfterFirst = fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak'));
+    assert.equal(snapshotsAfterFirst.length, 1);
+
+    // Snapshot taken before cleanup still preserves the dropped legacy table.
+    const snapDb = new SQLite(path.join(snapDir, snapshotsAfterFirst[0]));
+    try {
+      const snapTables = snapDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .all()
+        .map((r) => r.name);
+      assert.ok(snapTables.includes('legacy_parents'));
+    } finally {
+      snapDb.close();
+    }
 
     const dbAfterCleanup = new SQLite(dbPath);
     try {
@@ -358,16 +380,29 @@ view ActiveUser {
 
       const migrationRows = dbAfterCleanup.prepare('SELECT id FROM _an5_migrations').all();
       assert.equal(migrationRows.length, 1);
+
+      // Recreate an orphan table to verify --no-snapshot skips creating a backup.
+      dbAfterCleanup.exec('CREATE TABLE temp_orphan (id INTEGER PRIMARY KEY)');
     } finally {
       dbAfterCleanup.close();
     }
 
-    // Running cleanup again reports a clean database.
+    const noSnapRun = execFileSync(process.execPath, [cleanupScript, '--no-snapshot'], {
+      cwd: workDir,
+      encoding: 'utf8',
+    });
+    assert.match(noSnapRun, /Cleanup completed/);
+    assert.equal(noSnapRun.includes('Saved SQLite snapshot:'), false);
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 1);
+
+    // Running cleanup again on a clean database skips snapshotting too.
     const secondRun = execFileSync(process.execPath, [cleanupScript], {
       cwd: workDir,
       encoding: 'utf8',
     });
     assert.match(secondRun, /Database is clean/);
+    assert.equal(secondRun.includes('Saved SQLite snapshot:'), false);
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 1);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

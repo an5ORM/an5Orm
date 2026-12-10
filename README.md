@@ -82,8 +82,10 @@ npx @an5/orm dev
 npx @an5/orm generate
 # or: npx an5 generate
 
-# Push schema directly to database
+# Push schema directly to database (or preview DDL with --dry-run / --preview)
 npx @an5/orm db:push
+npx @an5/orm db:push --dry-run
+npx @an5/orm db:push --no-snapshot
 
 # Pull database schema into .an5 files
 npx @an5/orm db:pull
@@ -94,17 +96,15 @@ npx @an5/orm db:migrate diff
 # Generate new migration script
 npx @an5/orm db:migrate generate
 
-# Apply pending migrations
+# Apply pending migrations (pass --no-snapshot to skip SQLite backup copy)
 npx @an5/orm db:migrate apply
-
-# Preview pending migrations without applying them
 npx @an5/orm db:migrate apply --preview
+npx @an5/orm db:migrate apply --no-snapshot
 
-# Rollback last migration
+# Rollback last migration (pass --no-snapshot to skip SQLite backup copy)
 npx @an5/orm db:migrate rollback
-
-# Preview the latest rollback
 npx @an5/orm db:migrate rollback --preview
+npx @an5/orm db:migrate rollback --no-snapshot
 
 # View migration status
 npx @an5/orm db:migrate status
@@ -114,6 +114,7 @@ npx @an5/orm db:seed
 
 # Clean up extra tables and views (SQL Server, PostgreSQL, MySQL, SQLite)
 npx @an5/orm db:cleanup
+npx @an5/orm db:cleanup --no-snapshot
 
 # Preview cleanup DDL without modifying the database
 npx @an5/orm db:cleanup --preview
@@ -154,7 +155,11 @@ SQL Server uses an exclusive application lock, PostgreSQL uses a transaction-sco
 advisory lock, MySQL uses a database-scoped session lock (`GET_LOCK` / `RELEASE_LOCK`),
 and SQLite serializes writes through its database transaction (automatically generating
 table-rebuild DDL for `ALTER COLUMN` changes with reversible rollback SQL and verifying
-`PRAGMA foreign_key_check` before commit when foreign keys are enabled). All four
+`PRAGMA foreign_key_check` before commit when foreign keys are enabled). On file-backed
+SQLite databases, `db:push`, `db:migrate apply`, `db:migrate rollback`, and `db:cleanup`
+also checkpoint WAL state and save a pre-mutation backup copy in `.an5/snapshots/`
+(retaining the 5 most recent snapshots per database file) unless `--preview`/`--dry-run`
+or `--no-snapshot` is passed. All four
 re-read migration history while holding the lock and commit each
 migration's history/checksum update with its SQL (note: MySQL DDL statements
 implicitly commit in the engine, while `_an5_migrations` still records only

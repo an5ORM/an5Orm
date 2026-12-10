@@ -18,6 +18,8 @@ export interface CleanupDatabase {
 
 export interface CleanupCommandOptions {
   preview: boolean;
+  skipSnapshot?: boolean;
+  beforeMutate?: (plan: CleanupPlan) => Promise<void> | void;
 }
 
 export interface ForeignKeyEdge {
@@ -51,16 +53,19 @@ export interface CleanupResult extends CleanupPlan {
   failedDrops: CleanupFailure[];
 }
 
-export function parseCleanupOptions(args: readonly string[]): CleanupCommandOptions {
+export function parseCleanupOptions(args: readonly string[]): { preview: boolean; skipSnapshot: boolean } {
   let preview = false;
+  let skipSnapshot = false;
   for (const arg of args) {
     if (arg === '--preview' || arg === '--dry-run') {
       preview = true;
+    } else if (arg === '--no-snapshot') {
+      skipSnapshot = true;
     } else {
-      throw new Error(`Unknown option "${arg}". Supported options: --preview, --dry-run.`);
+      throw new Error(`Unknown option "${arg}". Supported options: --preview, --dry-run, --no-snapshot.`);
     }
   }
-  return { preview };
+  return { preview, skipSnapshot };
 }
 
 /**
@@ -555,6 +560,11 @@ export async function executeCleanup(
       db.log(`[preview] ${sql}`);
     }
     return result;
+  }
+
+  const hasDrops = plan.viewsToDrop.length > 0 || plan.foreignKeysToDrop.length > 0 || plan.tablesToDrop.length > 0;
+  if (hasDrops && options.beforeMutate) {
+    await options.beforeMutate(plan);
   }
 
   const dialect = dialectFor(provider);

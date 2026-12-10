@@ -370,7 +370,15 @@ maybeLive('db:migrate applies and rolls back SQLite ALTER_COLUMN table rebuilds 
     );
 
     assert.match(runMigrate('generate'), /Migration written to:/);
-    assert.match(runMigrate('apply'), /Applied /);
+    // Preview must not create a SQLite snapshot.
+    const previewApply = runMigrate('apply', '--preview');
+    assert.match(previewApply, /CREATE TABLE \[widgets\]/);
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    assert.equal(fs.existsSync(snapDir), false, 'apply --preview must not create snapshots');
+
+    // Initial apply creates a snapshot when the SQLite file already exists; force an existing file first.
+    assert.match(runMigrate('apply', '--no-snapshot'), /Applied /);
+    assert.equal(fs.existsSync(snapDir), false, 'apply --no-snapshot must not create snapshots');
 
     // Seed data plus a child table with a foreign key referencing widgets(id)
     {
@@ -627,7 +635,15 @@ view OrphanView {
     );
 
     assert.match(runMigrate('generate'), /Migration written to:/);
-    assert.match(runMigrate('apply'), /Applied /);
+    // Preview must not create a SQLite snapshot.
+    const previewApply = runMigrate('apply', '--preview');
+    assert.match(previewApply, /CREATE TABLE \[widgets\]/);
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    assert.equal(fs.existsSync(snapDir), false, 'apply --preview must not create snapshots');
+
+    // Initial apply creates a snapshot when the SQLite file already exists; force an existing file first.
+    assert.match(runMigrate('apply', '--no-snapshot'), /Applied /);
+    assert.equal(fs.existsSync(snapDir), false, 'apply --no-snapshot must not create snapshots');
 
     {
       const db = new Database(dbPath);
@@ -667,7 +683,25 @@ view OrphanView {
 
     const genOut = runMigrate('generate', '--allow-destructive');
     assert.match(genOut, /executable destructive operation/);
-    assert.match(runMigrate('apply'), /Applied /);
+    const destructiveApplyOut = runMigrate('apply');
+    assert.match(destructiveApplyOut, /Saved SQLite snapshot:/);
+    assert.match(destructiveApplyOut, /Applied /);
+
+    const snapsAfterDestructiveApply = fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak'));
+    assert.equal(snapsAfterDestructiveApply.length, 1, 'destructive apply should create one SQLite snapshot');
+
+    // Verify the pre-destructive snapshot still holds the dropped table and legacy column.
+    {
+      const snapDb = new Database(path.join(snapDir, snapsAfterDestructiveApply[0]));
+      try {
+        const snapTables = snapDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+        assert.ok(snapTables.includes('orphans'));
+        const snapCols = snapDb.prepare('PRAGMA table_info([widgets])').all().map((c) => c.name);
+        assert.ok(snapCols.includes('legacy'));
+      } finally {
+        snapDb.close();
+      }
+    }
 
     const synced = runMigrate('diff', '--allow-destructive');
     assert.match(synced, /Schema is in sync with database/);
@@ -691,6 +725,81 @@ view OrphanView {
 
     // Destructive migration deliberately leaves rollback explicit/non-destructive.
     assert.throws(() => runMigrate('rollback'), /does not contain rollback SQL/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+maybeLive('db:migrate rollback creates a SQLite snapshot unless --preview or --no-snapshot is passed', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-rollback-snap-'));
+  const schemaDir = path.join(workDir, 'schema');
+  const dbPath = path.join(workDir, 'rollback.sqlite');
+  fs.mkdirSync(schemaDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(workDir, 'an5Orm.config.js'),
+    `module.exports = {
+  connectionString: ${JSON.stringify(`sqlite:${dbPath}`)},
+  schemaDir: './schema',
+};
+`,
+    'utf8',
+  );
+
+  const runMigrate = (...args) =>
+    execFileSync(process.execPath, [migrateScript, ...args], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
+
+  const Database = require('better-sqlite3');
+  new Database(dbPath).close();
+
+  try {
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Item {
+  id   INTEGER @id @default(autoincrement())
+  name TEXT
+  @@map("items")
+}
+`,
+      'utf8',
+    );
+    assert.match(runMigrate('generate'), /Migration written to:/);
+    assert.match(runMigrate('apply'), /Saved SQLite snapshot:/);
+
+    fs.writeFileSync(
+      path.join(schemaDir, 'app.an5'),
+      `model Item {
+  id   INTEGER @id @default(autoincrement())
+  name TEXT
+  note TEXT?
+  @@map("items")
+}
+`,
+      'utf8',
+    );
+    assert.match(runMigrate('generate'), /Migration written to:/);
+    assert.match(runMigrate('apply', '--no-snapshot'), /Applied /);
+
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 1);
+
+    const previewRollback = runMigrate('rollback', '--preview');
+    assert.match(previewRollback, /DROP COLUMN \[note\]/);
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 1);
+
+    const rollbackWithSnap = runMigrate('rollback');
+    assert.match(rollbackWithSnap, /Saved SQLite snapshot:/);
+    assert.match(rollbackWithSnap, /Rolled back /);
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 2);
+
+    const rollbackNoSnap = runMigrate('rollback', '--no-snapshot');
+    assert.equal(rollbackNoSnap.includes('Saved SQLite snapshot:'), false);
+    assert.match(rollbackNoSnap, /Rolled back /);
+    assert.equal(fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak')).length, 2);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

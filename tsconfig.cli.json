@@ -20,6 +20,7 @@
     "cleanup.ts",
     "seed.ts",
     "provider-support.ts",
+    "sqlite-snapshot.ts",
     "generator/src/**/*.ts"
   ]
 }

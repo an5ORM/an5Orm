@@ -7,6 +7,7 @@ import { FieldTypeError, PROVIDER_LABELS } from "./generator/src/field-types";
 import { dialectFor } from "./generator/src/dialect";
 import { applySchema, parsePushOptions } from "./generator/src/push-apply";
 import { parsePushSchema } from "./generator/src/push-schema";
+import { snapshotSqliteIfNeeded } from "./sqlite-snapshot";
 
 const rootDir = process.cwd();
 const { config, outputs } = loadConfig();
@@ -25,31 +26,6 @@ async function getDb(): Promise<An5Adapter> {
     await _adapter.$connect();
   }
   return _adapter;
-}
-
-function snapshotSqliteIfNeeded(connectionString: string, dryRun: boolean, skipSnapshot: boolean): string | undefined {
-  if (dryRun || skipSnapshot) return undefined;
-  const match = connectionString.match(/^(?:sqlite|file):(?:\/\/)?(.+)$/i);
-  if (!match) return undefined;
-  const rawTarget = match[1].trim();
-  if (!rawTarget || rawTarget === ':memory:') return undefined;
-  const dbPath = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(rootDir, rawTarget);
-  if (!fs.existsSync(dbPath)) return undefined;
-  const snapDir = path.join(rootDir, '.an5', 'snapshots');
-  fs.mkdirSync(snapDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const snapPath = path.join(snapDir, `${path.basename(dbPath)}.${stamp}.bak`);
-  fs.copyFileSync(dbPath, snapPath);
-  // Keep only the 5 most recent snapshots for this database file.
-  const prefix = `${path.basename(dbPath)}.`;
-  const existing = fs.readdirSync(snapDir)
-    .filter(f => f.startsWith(prefix) && f.endsWith('.bak'))
-    .sort()
-    .reverse();
-  for (const old of existing.slice(5)) {
-    try { fs.unlinkSync(path.join(snapDir, old)); } catch { /* ignore cleanup error */ }
-  }
-  return path.relative(rootDir, snapPath);
 }
 
 async function push() {
@@ -93,7 +69,7 @@ async function push() {
   console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${PROVIDER_LABELS[provider]})...`);
 
   const connStr = resolveConnectionString(config, process.env, 'db:push');
-  const snapshotRel = snapshotSqliteIfNeeded(connStr, dryRun, skipSnapshot);
+  const snapshotRel = snapshotSqliteIfNeeded(connStr, { dryRun, skipSnapshot, rootDir });
   if (snapshotRel) {
     console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
   }

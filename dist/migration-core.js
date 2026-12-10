@@ -1803,15 +1803,20 @@ function parseDiffCommandOptions(args) {
 function parseMigrationCommandOptions(args) {
     const rest = [];
     let preview = false;
+    let skipSnapshot = false;
     for (const arg of args) {
         if (arg === '--preview') {
             preview = true;
         }
+        else if (arg === '--no-snapshot') {
+            skipSnapshot = true;
+        }
         else {
-            if (arg.startsWith('-') && arg !== '--to')
-                throw new Error(`Unknown migration option: ${arg}; use --preview to inspect SQL`);
+            if (arg.startsWith('-') && arg !== '--to') {
+                throw new Error(`Unknown migration option: ${arg}; use --preview or --no-snapshot`);
+            }
             rest.push(arg);
         }
     }
-    return { preview, rest };
+    return { preview, skipSnapshot, rest };
 }

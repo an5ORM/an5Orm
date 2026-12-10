@@ -12,6 +12,7 @@ const field_types_1 = require("./generator/src/field-types");
 const dialect_1 = require("./generator/src/dialect");
 const push_apply_1 = require("./generator/src/push-apply");
 const push_schema_1 = require("./generator/src/push-schema");
+const sqlite_snapshot_1 = require("./sqlite-snapshot");
 const rootDir = process.cwd();
 const { config, outputs } = (0, config_1.loadConfig)();
 const schemaDir = outputs.schemaDir;
@@ -26,37 +27,6 @@ async function getDb() {
         await _adapter.$connect();
     }
     return _adapter;
-}
-function snapshotSqliteIfNeeded(connectionString, dryRun, skipSnapshot) {
-    if (dryRun || skipSnapshot)
-        return undefined;
-    const match = connectionString.match(/^(?:sqlite|file):(?:\/\/)?(.+)$/i);
-    if (!match)
-        return undefined;
-    const rawTarget = match[1].trim();
-    if (!rawTarget || rawTarget === ':memory:')
-        return undefined;
-    const dbPath = path_1.default.isAbsolute(rawTarget) ? rawTarget : path_1.default.resolve(rootDir, rawTarget);
-    if (!fs_1.default.existsSync(dbPath))
-        return undefined;
-    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
-    fs_1.default.mkdirSync(snapDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const snapPath = path_1.default.join(snapDir, `${path_1.default.basename(dbPath)}.${stamp}.bak`);
-    fs_1.default.copyFileSync(dbPath, snapPath);
-    // Keep only the 5 most recent snapshots for this database file.
-    const prefix = `${path_1.default.basename(dbPath)}.`;
-    const existing = fs_1.default.readdirSync(snapDir)
-        .filter(f => f.startsWith(prefix) && f.endsWith('.bak'))
-        .sort()
-        .reverse();
-    for (const old of existing.slice(5)) {
-        try {
-            fs_1.default.unlinkSync(path_1.default.join(snapDir, old));
-        }
-        catch { /* ignore cleanup error */ }
-    }
-    return path_1.default.relative(rootDir, snapPath);
 }
 async function push() {
     const { dryRun, skipSnapshot } = (0, push_apply_1.parsePushOptions)(process.argv.slice(2));
@@ -95,7 +65,7 @@ async function push() {
         throw new field_types_1.FieldTypeError(provider, issues);
     console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${field_types_1.PROVIDER_LABELS[provider]})...`);
     const connStr = (0, config_1.resolveConnectionString)(config, process.env, 'db:push');
-    const snapshotRel = snapshotSqliteIfNeeded(connStr, dryRun, skipSnapshot);
+    const snapshotRel = (0, sqlite_snapshot_1.snapshotSqliteIfNeeded)(connStr, { dryRun, skipSnapshot, rootDir });
     if (snapshotRel) {
         console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
     }

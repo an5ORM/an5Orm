@@ -30,6 +30,7 @@ test('cli --help outputs usage information and commands', () => {
   assert.match(output, /db:pull/);
   assert.match(output, /db:migrate/);
   assert.match(output, /--allow-destructive/);
+  assert.match(output, /--no-snapshot/);
   assert.match(output, /db:seed/);
   assert.match(output, /db:cleanup/);
 });

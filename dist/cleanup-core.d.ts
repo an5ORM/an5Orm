@@ -6,6 +6,8 @@ export interface CleanupDatabase {
 }
 export interface CleanupCommandOptions {
     preview: boolean;
+    skipSnapshot?: boolean;
+    beforeMutate?: (plan: CleanupPlan) => Promise<void> | void;
 }
 export interface ForeignKeyEdge {
     constraintName?: string;
@@ -34,7 +36,10 @@ export interface CleanupResult extends CleanupPlan {
     tablesDropped: number;
     failedDrops: CleanupFailure[];
 }
-export declare function parseCleanupOptions(args: readonly string[]): CleanupCommandOptions;
+export declare function parseCleanupOptions(args: readonly string[]): {
+    preview: boolean;
+    skipSnapshot: boolean;
+};
 /**
  * Normalizes a possibly schema-qualified object name for schema comparison.
  *

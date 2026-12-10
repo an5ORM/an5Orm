@@ -112,6 +112,7 @@ export declare function isValidMigrationId(id: string): boolean;
 export declare function migrationFileName(timestamp: string, attempt: number): string;
 export interface MigrationCommandOptions {
     preview: boolean;
+    skipSnapshot?: boolean;
     rest: string[];
 }
 export declare function parseSqlType(raw: string): string;

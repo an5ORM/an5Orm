@@ -26,11 +26,11 @@ Commands:
   db:migrate, migrate        Manage database migrations:
     diff [--allow-destructive]      Show differences between schema and database
     generate [--allow-destructive]  Generate a new migration script
-    apply [--preview]               Apply pending migrations
-    rollback [--preview]            Roll back applied migrations
-    status                          View migration status
+    apply [--preview] [--no-snapshot]              Apply pending migrations
+    rollback [--preview] [--no-snapshot]           Roll back applied migrations
+    status                                         View migration status
   db:seed, seed              Run project seed script (seed.ts / seed.js)
-  db:cleanup, cleanup [--preview]  Clean up extra database tables and views
+  db:cleanup, cleanup [--preview] [--no-snapshot]  Clean up extra database tables and views
 
 Options:
   -v, --version              Show version number

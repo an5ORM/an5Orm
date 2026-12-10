@@ -48,6 +48,11 @@ const {
 } = require('../dist/migration-core.js');
 
 const {
+  resolveSqliteFilePath,
+  snapshotSqliteIfNeeded,
+} = require('../dist/sqlite-snapshot.js');
+
+const {
   blockNameForObject,
   blockRange,
   buildViewBlock,
@@ -1567,17 +1572,60 @@ test('parseRollbackSelection rejects invalid target and steps', () => {
   assert.throws(() => parseRollbackSelection(['--to', 'missing.sql'], [{ id: '001.sql' }]), /not applied/);
 });
 
-test('parseMigrationCommandOptions extracts preview flag', () => {
+test('parseMigrationCommandOptions extracts preview and no-snapshot flags', () => {
   assert.throws(() => parseMigrationCommandOptions(['--dry-run']), /Unknown migration option/);
   assert.throws(() => parseMigrationCommandOptions(['--unknown-option']), /Unknown migration option/);
   assert.deepStrictEqual(parseMigrationCommandOptions(['--preview', '2']), {
     preview: true,
+    skipSnapshot: false,
     rest: ['2'],
+  });
+  assert.deepStrictEqual(parseMigrationCommandOptions(['--no-snapshot', '--to', '001.sql']), {
+    preview: false,
+    skipSnapshot: true,
+    rest: ['--to', '001.sql'],
   });
   assert.deepStrictEqual(parseMigrationCommandOptions(['--to', '001.sql']), {
     preview: false,
+    skipSnapshot: false,
     rest: ['--to', '001.sql'],
   });
+});
+
+test('resolveSqliteFilePath and snapshotSqliteIfNeeded handle schemes, dryRun/skipSnapshot, collisions, and pruning', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-snap-unit-'));
+  try {
+    assert.strictEqual(resolveSqliteFilePath('sqlite::memory:', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath(':memory:', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('postgres://user:pass@localhost:5432/app', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('sqlite:data/app.db', workDir), path.join(workDir, 'data', 'app.db'));
+    assert.strictEqual(resolveSqliteFilePath('file:./local.sqlite', workDir), path.join(workDir, 'local.sqlite'));
+    assert.strictEqual(resolveSqliteFilePath('sqlite:///tmp/abs.sqlite3', workDir), '/tmp/abs.sqlite3');
+    assert.strictEqual(resolveSqliteFilePath('bare.db', workDir), path.join(workDir, 'bare.db'));
+
+    const dbPath = path.join(workDir, 'app.sqlite');
+    fs.writeFileSync(dbPath, 'v1', 'utf8');
+
+    assert.strictEqual(snapshotSqliteIfNeeded(`sqlite:${dbPath}`, { dryRun: true, rootDir: workDir }), undefined);
+    assert.strictEqual(snapshotSqliteIfNeeded(`sqlite:${dbPath}`, { skipSnapshot: true, rootDir: workDir }), undefined);
+
+    const created = [];
+    for (let i = 0; i < 7; i++) {
+      fs.writeFileSync(dbPath, `version-${i}`, 'utf8');
+      const rel = snapshotSqliteIfNeeded(dbPath, { rootDir: workDir });
+      assert.ok(rel && rel.startsWith(path.join('.an5', 'snapshots')));
+      created.push(rel);
+    }
+
+    const snapDir = path.join(workDir, '.an5', 'snapshots');
+    const kept = fs.readdirSync(snapDir).filter((name) => name.endsWith('.bak'));
+    assert.strictEqual(kept.length, 5, 'Should retain only the 5 newest snapshots');
+    const latestFile = path.join(workDir, created[created.length - 1]);
+    assert.ok(fs.existsSync(latestFile), 'Most recent snapshot must be retained');
+    assert.strictEqual(fs.readFileSync(latestFile, 'utf8'), 'version-6');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 test('parseDiffCommandOptions extracts --allow-destructive and rejects unknown flags', () => {

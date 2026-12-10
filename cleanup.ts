@@ -6,7 +6,9 @@ import { executeCleanup, parseCleanupOptions } from "./cleanup-core";
 import { loadConfig, providerFromConfig, resolveConnectionString } from "./generator/src/config";
 import { PROVIDER_LABELS, Provider } from "./generator/src/field-types";
 import { cleanupProviderError } from "./provider-support";
+import { snapshotSqliteIfNeeded } from "./sqlite-snapshot";
 
+const rootDir = process.cwd();
 const { config, outputs } = loadConfig();
 const schemaDir = outputs.schemaDir;
 
@@ -56,6 +58,7 @@ async function cleanup() {
       : `🧹 Starting database cleanup (${PROVIDER_LABELS[provider]})...`,
   );
 
+  const connStr = resolveConnectionString(config, process.env, "db:cleanup");
   const db = await getDb();
   const result = await executeCleanup(
     schemaText,
@@ -67,7 +70,23 @@ async function cleanup() {
       },
       log: (message) => console.log(message),
     },
-    options,
+    {
+      ...options,
+      beforeMutate: async () => {
+        if (options.skipSnapshot) return;
+        if (provider === "sqlite") {
+          await db.$executeRawUnsafe("PRAGMA wal_checkpoint(TRUNCATE)").catch(() => undefined);
+        }
+        const snapshotRel = snapshotSqliteIfNeeded(connStr, {
+          dryRun: options.preview,
+          skipSnapshot: options.skipSnapshot,
+          rootDir,
+        });
+        if (snapshotRel) {
+          console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
+        }
+      },
+    },
   );
 
   console.log("Valid tables from schema:", result.validTables);

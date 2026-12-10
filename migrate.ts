@@ -19,6 +19,7 @@ import { FieldTypeError } from './generator/src/field-types';
 import { Provider } from './generator/src/field-types';
 import { dialectFor } from './generator/src/dialect';
 import { migrationProviderError } from './provider-support';
+import { snapshotSqliteIfNeeded } from './sqlite-snapshot';
 import {
   DbColumn,
   SchemaModel,
@@ -853,9 +854,22 @@ function verifyMigrationHistory(
   }
 }
 
+async function snapshotBeforeSqliteMutation(db: An5Adapter, skipSnapshot: boolean | undefined): Promise<void> {
+  if (skipSnapshot || migrationProvider !== 'sqlite') return;
+  await db.$executeRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)').catch(() => undefined);
+  const connStr = resolveConnectionString(config, process.env, 'db:migrate');
+  const snapshotRel = snapshotSqliteIfNeeded(connStr, {
+    skipSnapshot,
+    rootDir,
+  });
+  if (snapshotRel) {
+    console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
+  }
+}
+
 async function cmdApply(args: string[] = []) {
   const options = parseMigrationCommandOptions(args);
-  if (options.rest.length > 0) throw new Error('Apply accepts only the --preview option.');
+  if (options.rest.length > 0) throw new Error('Apply accepts only the --preview and --no-snapshot options.');
   console.log(options.preview ? '\n👀 Previewing pending migrations...\n' : '\n🚀 Applying migrations...\n');
 
   if (listMigrationFiles().length === 0) {
@@ -889,6 +903,16 @@ async function cmdApply(args: string[] = []) {
       }
     });
     return;
+  }
+
+  if (!options.skipSnapshot && migrationProvider === 'sqlite') {
+    const appliedBefore = await getAppliedMigrations(db);
+    verifyMigrationHistory(appliedBefore);
+    const appliedSet = new Set(appliedBefore.map(row => row.id));
+    const pendingFiles = listMigrationFiles().filter(file => !appliedSet.has(file));
+    if (pendingFiles.length > 0) {
+      await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
+    }
   }
 
   let appliedCount = 0;
@@ -1000,6 +1024,8 @@ async function cmdRollback(args: string[] = []) {
   }
   if (options.preview) return;
 
+  await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
+
   await withSqliteForeignKeysSuspended(db, async (wasForeignKeysEnabled) => {
     for (const migration of targets) {
       await withMigrationLock(db, async (tx) => {
@@ -1099,7 +1125,7 @@ async function main() {
   // Checked after the subcommand is known, so a typo gets the usage line instead of
   // a warning about the wrong database.
   if (!MIGRATION_COMMANDS.includes(command as (typeof MIGRATION_COMMANDS)[number])) {
-    console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview]|rollback [--preview] [steps|--to file]|status]');
+    console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview] [--no-snapshot]|rollback [--preview] [--no-snapshot] [steps|--to file]|status]');
     process.exitCode = 1;
     return;
   }

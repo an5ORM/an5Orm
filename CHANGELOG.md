@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Pre-mutation SQLite snapshots across `db:migrate` and `db:cleanup`** — extracted `sqlite-snapshot.ts` (`resolveSqliteFilePath` and `snapshotSqliteIfNeeded`) so `db:push`, `db:migrate:apply`, `db:migrate:rollback`, and `db:cleanup` all share one snapshot helper for file-backed SQLite databases (`sqlite:`, `file:`, and bare `.db`/`.sqlite`/`.sqlite3` targets), checkpoint WAL state (`PRAGMA wal_checkpoint(TRUNCATE)`) when a connection is open, retain the 5 most recent `.an5/snapshots/*.bak` backups without millisecond filename collisions, and support `--no-snapshot` (`--preview`/`--dry-run` and clean no-op runs skip snapshotting).
 - **Java `ModelClient` and `ViewClient` convenience overloads** — `JavaGenerator` (`generator/src/java-generator.ts`) now emits `findMany(Map<String, Object> where)`, no-arg `findFirst()`, and no-arg `count()` on both `ModelClient<T>` and `ViewClient<T>`, plus `createMany(List<T>)` and no-arg `deleteMany()` on `ModelClient<T>`, matching the Kotlin and Swift client surfaces.
 
 ### Fixed

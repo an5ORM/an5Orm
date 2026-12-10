@@ -11,6 +11,8 @@ const cleanup_core_1 = require("./cleanup-core");
 const config_1 = require("./generator/src/config");
 const field_types_1 = require("./generator/src/field-types");
 const provider_support_1 = require("./provider-support");
+const sqlite_snapshot_1 = require("./sqlite-snapshot");
+const rootDir = process.cwd();
 const { config, outputs } = (0, config_1.loadConfig)();
 const schemaDir = outputs.schemaDir;
 let _adapter = null;
@@ -50,6 +52,7 @@ async function cleanup() {
     console.log(options.preview
         ? `🔍 Previewing database cleanup (${field_types_1.PROVIDER_LABELS[provider]})...`
         : `🧹 Starting database cleanup (${field_types_1.PROVIDER_LABELS[provider]})...`);
+    const connStr = (0, config_1.resolveConnectionString)(config, process.env, "db:cleanup");
     const db = await getDb();
     const result = await (0, cleanup_core_1.executeCleanup)(schemaText, provider, {
         query: async (sql) => db.$queryRawUnsafe(sql),
@@ -57,7 +60,24 @@ async function cleanup() {
             await db.$executeRawUnsafe(sql);
         },
         log: (message) => console.log(message),
-    }, options);
+    }, {
+        ...options,
+        beforeMutate: async () => {
+            if (options.skipSnapshot)
+                return;
+            if (provider === "sqlite") {
+                await db.$executeRawUnsafe("PRAGMA wal_checkpoint(TRUNCATE)").catch(() => undefined);
+            }
+            const snapshotRel = (0, sqlite_snapshot_1.snapshotSqliteIfNeeded)(connStr, {
+                dryRun: options.preview,
+                skipSnapshot: options.skipSnapshot,
+                rootDir,
+            });
+            if (snapshotRel) {
+                console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
+            }
+        },
+    });
     console.log("Valid tables from schema:", result.validTables);
     console.log("Valid views from schema:", result.validViews);
     if (result.viewsToDrop.length === 0 && result.tablesToDrop.length === 0) {

@@ -22,15 +22,19 @@ const attributes_1 = require("./generator/src/attributes");
 const dialect_1 = require("./generator/src/dialect");
 function parseCleanupOptions(args) {
     let preview = false;
+    let skipSnapshot = false;
     for (const arg of args) {
         if (arg === '--preview' || arg === '--dry-run') {
             preview = true;
         }
+        else if (arg === '--no-snapshot') {
+            skipSnapshot = true;
+        }
         else {
-            throw new Error(`Unknown option "${arg}". Supported options: --preview, --dry-run.`);
+            throw new Error(`Unknown option "${arg}". Supported options: --preview, --dry-run, --no-snapshot.`);
         }
     }
-    return { preview };
+    return { preview, skipSnapshot };
 }
 /**
  * Normalizes a possibly schema-qualified object name for schema comparison.
@@ -464,6 +468,10 @@ async function executeCleanup(schemaText, provider, db, options = { preview: fal
             db.log(`[preview] ${sql}`);
         }
         return result;
+    }
+    const hasDrops = plan.viewsToDrop.length > 0 || plan.foreignKeysToDrop.length > 0 || plan.tablesToDrop.length > 0;
+    if (hasDrops && options.beforeMutate) {
+        await options.beforeMutate(plan);
     }
     const dialect = (0, dialect_1.dialectFor)(provider);
     for (const view of plan.viewsToDrop) {
