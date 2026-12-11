@@ -135,7 +135,7 @@ test('SQL Server schema-qualified tables and views emit valid T-SQL, GO fencing,
 
   // Pulled DECIMAL(10, 2), DATETIME2 (scale 7), VARCHAR(64), and VECTOR(3) must not produce false ALTER_COLUMN diffs.
   const inSyncOps = await generateDiff(
-    [schema[0]],
+    [schema[0], schema[1]],
     ['reporting.events'],
     async () => [
       { columnName: 'id', dataType: 'int', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'mssql' },
@@ -147,12 +147,13 @@ test('SQL Server schema-qualified tables and views emit valid T-SQL, GO fencing,
       { columnName: 'embedding', dataType: 'vector', vectorDimensions: 3, vectorBaseType: 'float32', isNullable: true, isPrimaryKey: false, isIdentity: false, provider: 'mssql' },
     ],
     async () => ({ indexes: ['ix_events_score', 'IX_reporting_events_old'], uniqueConstraints: ['uq_events_code', 'UQ_reporting_events_old'] }),
-    [],
-    undefined,
+    ['reporting.active_events'],
+    async () => '-- CREATE_VIEW: reporting.active_events\nCREATE OR ALTER VIEW [reporting].[active_events] AS\nSELECT id, code FROM reporting.events WHERE score > 0',
     'mssql',
     'dbo',
   );
   assert.equal(inSyncOps.some((op) => op.type === 'ALTER_COLUMN'), false);
+  assert.equal(inSyncOps.some((op) => op.type === 'CREATE_VIEW'), false);
   const dropStaleIdx = inSyncOps.find((op) => op.type === 'DROP_INDEX');
   const dropStaleUq = inSyncOps.find((op) => op.type === 'DROP_UNIQUE');
   assert.equal(dropStaleIdx.sql, '-- DROP INDEX [IX_reporting_events_old] ON [reporting].[events]');

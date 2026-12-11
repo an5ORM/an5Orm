@@ -115,7 +115,9 @@ export interface PushDialect {
  *
  * Catalogs return a full `CREATE VIEW ... AS ...` statement or the bare body,
  * depending on the provider (and on whether `OBJECT_DEFINITION` is available).
- * `@@sql` wants the body alone, so both forms reduce to the same text.
+ * `@@sql` wants the body alone, so both forms reduce to the same text. Leading
+ * SQL comments (such as `-- CREATE_VIEW: ...` batch headers captured inside
+ * SQL Server `OBJECT_DEFINITION`) are stripped before matching the header.
  */
 export declare function viewSqlBody(sql: string | null | undefined): string;
 /**

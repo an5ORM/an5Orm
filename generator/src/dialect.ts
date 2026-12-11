@@ -242,18 +242,39 @@ function buildViewDefinition(provider: Provider): (raw: string) => string {
   };
 }
 
+function stripLeadingSqlComments(sql: string): string {
+  let current = sql.trimStart();
+  while (current.length > 0) {
+    if (current.startsWith('--')) {
+      const nl = current.indexOf('\n');
+      current = nl === -1 ? '' : current.slice(nl + 1).trimStart();
+      continue;
+    }
+    if (current.startsWith('/*')) {
+      const end = current.indexOf('*/', 2);
+      current = end === -1 ? '' : current.slice(end + 2).trimStart();
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
 /**
  * The `SELECT` body of a view definition.
  *
  * Catalogs return a full `CREATE VIEW ... AS ...` statement or the bare body,
  * depending on the provider (and on whether `OBJECT_DEFINITION` is available).
- * `@@sql` wants the body alone, so both forms reduce to the same text.
+ * `@@sql` wants the body alone, so both forms reduce to the same text. Leading
+ * SQL comments (such as `-- CREATE_VIEW: ...` batch headers captured inside
+ * SQL Server `OBJECT_DEFINITION`) are stripped before matching the header.
  */
 export function viewSqlBody(sql: string | null | undefined): string {
   if (!sql) return '';
-  let body = sql.trim();
-  const create = body.match(/^\s*CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?VIEW\b[\s\S]*?\sAS\b\s*([\s\S]*)$/i);
-  if (create?.[1] !== undefined) body = create[1];
+  const trimmed = sql.trim();
+  const uncommented = stripLeadingSqlComments(trimmed);
+  const create = uncommented.match(/^CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?VIEW\b[\s\S]*?\sAS\b\s*([\s\S]*)$/i);
+  const body = create?.[1] !== undefined ? create[1] : trimmed;
   return body.replace(/;\s*$/, '').trim();
 }
 
