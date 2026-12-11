@@ -3,7 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- **SQLite snapshot management and safe restore (`db:snapshot` / `db:restore`)** — added `snapshot.ts`, `parseSnapshotOptions`, `listSqliteSnapshots`, `resolveSqliteSnapshot`, and `restoreSqliteSnapshot` in `sqlite-snapshot.ts`, and wired `db:snapshot` (`list`, `create`, `restore [<file>] [--preview] [--no-snapshot]`) and `db:restore` into `cli.ts` and `package.json`. Restores stage the selected `.an5/snapshots/*.bak` file before taking a pre-restore safety backup (so retention pruning cannot delete the target snapshot), validate snapshot filenames against path traversal and cross-database mismatches, checkpoint WAL state before copying, and remove stale `-wal`/`-shm`/`-journal` sidecars.
 - **Pre-mutation SQLite snapshots across `db:migrate` and `db:cleanup`** — extracted `sqlite-snapshot.ts` (`resolveSqliteFilePath` and `snapshotSqliteIfNeeded`) so `db:push`, `db:migrate:apply`, `db:migrate:rollback`, and `db:cleanup` all share one snapshot helper for file-backed SQLite databases (`sqlite:`, `file:`, and bare `.db`/`.sqlite`/`.sqlite3` targets), checkpoint WAL state (`PRAGMA wal_checkpoint(TRUNCATE)`) when a connection is open, retain the 5 most recent `.an5/snapshots/*.bak` backups without millisecond filename collisions, and support `--no-snapshot` (`--preview`/`--dry-run` and clean no-op runs skip snapshotting).
+
+### Fixed
+- **`db:push` SQLite WAL checkpointing before pre-mutation snapshot** — `push.ts` now runs `PRAGMA wal_checkpoint(TRUNCATE)` when an existing file-backed SQLite database is present before `snapshotSqliteIfNeeded`, matching `migrate.ts` and `cleanup.ts`.
 - **Java `ModelClient` and `ViewClient` convenience overloads** — `JavaGenerator` (`generator/src/java-generator.ts`) now emits `findMany(Map<String, Object> where)`, no-arg `findFirst()`, and no-arg `count()` on both `ModelClient<T>` and `ViewClient<T>`, plus `createMany(List<T>)` and no-arg `deleteMany()` on `ModelClient<T>`, matching the Kotlin and Swift client surfaces.
 
 ### Fixed

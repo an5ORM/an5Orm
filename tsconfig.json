@@ -33,6 +33,7 @@
     "pull.ts",
     "migrate.ts",
     "cleanup.ts",
+    "snapshot.ts",
     "scripts"
   ]
 }

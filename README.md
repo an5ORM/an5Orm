@@ -118,6 +118,12 @@ npx @an5/orm db:cleanup --no-snapshot
 
 # Preview cleanup DDL without modifying the database
 npx @an5/orm db:cleanup --preview
+
+# Manage and safely restore SQLite snapshots in .an5/snapshots/
+npx @an5/orm db:snapshot list
+npx @an5/orm db:snapshot create
+npx @an5/orm db:restore --preview
+npx @an5/orm db:restore
 ```
 
 You can also add these commands to your project's `package.json` scripts:
@@ -130,7 +136,9 @@ You can also add these commands to your project's `package.json` scripts:
     "db:pull": "an5 db:pull",
     "db:migrate": "an5 db:migrate",
     "db:seed": "an5 db:seed",
-    "db:cleanup": "an5 db:cleanup"
+    "db:cleanup": "an5 db:cleanup",
+    "db:snapshot": "an5 db:snapshot",
+    "db:restore": "an5 db:restore"
   }
 }
 ```
@@ -159,7 +167,9 @@ table-rebuild DDL for `ALTER COLUMN` changes with reversible rollback SQL and ve
 SQLite databases, `db:push`, `db:migrate apply`, `db:migrate rollback`, and `db:cleanup`
 also checkpoint WAL state and save a pre-mutation backup copy in `.an5/snapshots/`
 (retaining the 5 most recent snapshots per database file) unless `--preview`/`--dry-run`
-or `--no-snapshot` is passed. All four
+or `--no-snapshot` is passed. Use `db:snapshot list`, `db:snapshot create`, and
+`db:restore [<file>] [--preview] [--no-snapshot]` to inspect, take, or safely restore
+snapshots while clearing stale `-wal`/`-shm`/`-journal` sidecars. All four
 re-read migration history while holding the lock and commit each
 migration's history/checksum update with its SQL (note: MySQL DDL statements
 implicitly commit in the engine, while `_an5_migrations` still records only

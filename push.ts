@@ -7,7 +7,7 @@ import { FieldTypeError, PROVIDER_LABELS } from "./generator/src/field-types";
 import { dialectFor } from "./generator/src/dialect";
 import { applySchema, parsePushOptions } from "./generator/src/push-apply";
 import { parsePushSchema } from "./generator/src/push-schema";
-import { snapshotSqliteIfNeeded } from "./sqlite-snapshot";
+import { resolveSqliteFilePath, snapshotSqliteIfNeeded } from "./sqlite-snapshot";
 
 const rootDir = process.cwd();
 const { config, outputs } = loadConfig();
@@ -69,6 +69,10 @@ async function push() {
   console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${PROVIDER_LABELS[provider]})...`);
 
   const connStr = resolveConnectionString(config, process.env, 'db:push');
+  const existingSqlite = provider === 'sqlite' ? resolveSqliteFilePath(connStr, rootDir) : null;
+  if (!dryRun && !skipSnapshot && existingSqlite && fs.existsSync(existingSqlite)) {
+    await (await getDb()).$executeRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)').catch(() => undefined);
+  }
   const snapshotRel = snapshotSqliteIfNeeded(connStr, { dryRun, skipSnapshot, rootDir });
   if (snapshotRel) {
     console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);

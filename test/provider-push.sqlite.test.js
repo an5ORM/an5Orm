@@ -431,12 +431,28 @@ maybe('dist/push.js CLI supports --dry-run/--preview, SQLite snapshots, --no-sna
     runCli(['--no-snapshot']);
     assert.equal(fs.existsSync(path.join(workDir, '.an5', 'snapshots')), false);
 
-    // 5. Subsequent push without --no-snapshot creates a SQLite backup snapshot.
+    // 5. Subsequent push without --no-snapshot checkpoints WAL and creates a SQLite backup snapshot.
+    {
+      const walDb = new SQLite(dbPath);
+      try {
+        walDb.pragma('journal_mode = WAL');
+        walDb.prepare("INSERT INTO [widgets] ([sku], [name]) VALUES ('wal-sku', 'WalWidget')").run();
+      } finally {
+        walDb.close();
+      }
+    }
     const pushOut2 = runCli([]);
     assert.match(pushOut2, /Saved SQLite snapshot:/);
     const snapDir = path.join(workDir, '.an5', 'snapshots');
     const snaps = fs.readdirSync(snapDir).filter((f) => f.endsWith('.bak'));
     assert.equal(snaps.length, 1);
+    const snapCheck = new SQLite(path.join(snapDir, snaps[0]), { readonly: true });
+    try {
+      const walRow = snapCheck.prepare("SELECT [name] FROM [widgets] WHERE [sku] = 'wal-sku'").get();
+      assert.deepEqual(walRow, { name: 'WalWidget' });
+    } finally {
+      snapCheck.close();
+    }
 
     // 6. Google Sheets refuses DDL cleanly.
     const sheets = spawnSync(process.execPath, [pushScript], {

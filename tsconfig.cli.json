@@ -18,6 +18,7 @@
     "pull.ts",
     "migrate.ts",
     "cleanup.ts",
+    "snapshot.ts",
     "seed.ts",
     "provider-support.ts",
     "sqlite-snapshot.ts",

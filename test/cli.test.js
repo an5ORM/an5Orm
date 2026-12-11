@@ -33,6 +33,8 @@ test('cli --help outputs usage information and commands', () => {
   assert.match(output, /--no-snapshot/);
   assert.match(output, /db:seed/);
   assert.match(output, /db:cleanup/);
+  assert.match(output, /db:snapshot/);
+  assert.match(output, /db:restore/);
 });
 
 test('cli -h and empty args show help', () => {

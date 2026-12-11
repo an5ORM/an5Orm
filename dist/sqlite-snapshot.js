@@ -3,11 +3,63 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseSnapshotOptions = parseSnapshotOptions;
 exports.resolveSqliteFilePath = resolveSqliteFilePath;
 exports.snapshotSqliteIfNeeded = snapshotSqliteIfNeeded;
+exports.listSqliteSnapshots = listSqliteSnapshots;
+exports.resolveSqliteSnapshot = resolveSqliteSnapshot;
+exports.restoreSqliteSnapshot = restoreSqliteSnapshot;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const SQLITE_SUFFIXES = ['.sqlite', '.sqlite3', '.db'];
+const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'];
+/**
+ * Parses CLI arguments for `db:snapshot` (`list`, `create`, `restore`) and `db:restore`.
+ */
+function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
+    let action = defaultAction;
+    let args = rawArgs;
+    const first = rawArgs[0];
+    if (first === 'list' || first === 'create' || first === 'restore') {
+        action = first;
+        args = rawArgs.slice(1);
+    }
+    let preview = false;
+    let skipSnapshot = false;
+    let snapshotName;
+    for (const arg of args) {
+        if (arg === '--preview' || arg === '--dry-run') {
+            if (action !== 'restore') {
+                throw new Error(`Option "${arg}" is only supported for snapshot restore.`);
+            }
+            preview = true;
+            continue;
+        }
+        if (arg === '--no-snapshot') {
+            if (action !== 'restore') {
+                throw new Error(`Option "${arg}" is only supported for snapshot restore.`);
+            }
+            skipSnapshot = true;
+            continue;
+        }
+        if (arg.startsWith('-')) {
+            throw new Error(`Unknown option "${arg}".`);
+        }
+        if (action !== 'restore') {
+            throw new Error(`Unexpected argument "${arg}" for snapshot ${action}.`);
+        }
+        if (snapshotName !== undefined) {
+            throw new Error(`Unexpected extra argument "${arg}"; pass at most one snapshot filename.`);
+        }
+        snapshotName = arg;
+    }
+    return {
+        action,
+        snapshotName,
+        preview,
+        skipSnapshot,
+    };
+}
 /**
  * Resolves a file-backed SQLite connection string to an absolute file path,
  * returning `null` for non-SQLite or in-memory targets.
@@ -34,6 +86,13 @@ function resolveSqliteFilePath(connectionString, rootDir = process.cwd()) {
         return null;
     }
     return path_1.default.isAbsolute(rawTarget) ? rawTarget : path_1.default.resolve(rootDir, rawTarget);
+}
+function requireSqliteFilePath(connectionString, rootDir) {
+    const dbPath = resolveSqliteFilePath(connectionString, rootDir);
+    if (!dbPath) {
+        throw new Error('SQLite snapshots require a file-backed SQLite connection string (sqlite:, file:, or .sqlite/.sqlite3/.db path).');
+    }
+    return dbPath;
 }
 /**
  * Saves a pre-mutation backup copy of an existing file-backed SQLite database
@@ -74,4 +133,130 @@ function snapshotSqliteIfNeeded(connectionString, options = {}) {
         }
     }
     return path_1.default.relative(rootDir, snapPath);
+}
+/**
+ * Lists saved `.an5/snapshots/*.bak` backups for a file-backed SQLite database, newest first.
+ */
+function listSqliteSnapshots(connectionString, rootDir = process.cwd()) {
+    const dbPath = requireSqliteFilePath(connectionString, rootDir);
+    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
+    if (!fs_1.default.existsSync(snapDir) || !fs_1.default.statSync(snapDir).isDirectory()) {
+        return [];
+    }
+    const prefix = `${path_1.default.basename(dbPath)}.`;
+    const names = fs_1.default
+        .readdirSync(snapDir)
+        .filter((f) => f.startsWith(prefix) && f.endsWith('.bak'))
+        .sort((a, b) => b.slice(0, -4).localeCompare(a.slice(0, -4)));
+    const entries = [];
+    for (const fileName of names) {
+        const fullPath = path_1.default.join(snapDir, fileName);
+        const stat = fs_1.default.statSync(fullPath);
+        if (!stat.isFile())
+            continue;
+        entries.push({
+            fileName,
+            relativePath: path_1.default.relative(rootDir, fullPath),
+            fullPath,
+            sizeBytes: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+        });
+    }
+    return entries;
+}
+/**
+ * Resolves either a named snapshot inside `.an5/snapshots/` or the newest snapshot
+ * for the target file-backed SQLite database.
+ */
+function resolveSqliteSnapshot(connectionString, snapshotName, rootDir = process.cwd()) {
+    const dbPath = requireSqliteFilePath(connectionString, rootDir);
+    const baseName = path_1.default.basename(dbPath);
+    const entries = listSqliteSnapshots(connectionString, rootDir);
+    if (snapshotName === undefined) {
+        const latest = entries[0];
+        if (!latest) {
+            throw new Error(`No SQLite snapshots found for ${baseName} in .an5/snapshots.`);
+        }
+        return latest;
+    }
+    const trimmed = snapshotName.trim();
+    if (!trimmed ||
+        trimmed.startsWith('-') ||
+        trimmed.includes('/') ||
+        trimmed.includes('\\') ||
+        trimmed.includes('..')) {
+        throw new Error('Snapshot name must be a filename inside .an5/snapshots without path separators.');
+    }
+    const matched = entries.find((entry) => entry.fileName === trimmed);
+    if (matched)
+        return matched;
+    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
+    const candidate = path_1.default.join(snapDir, trimmed);
+    if (fs_1.default.existsSync(candidate) && fs_1.default.statSync(candidate).isFile()) {
+        throw new Error(`Snapshot "${trimmed}" does not belong to target SQLite database "${baseName}".`);
+    }
+    throw new Error(`Snapshot "${trimmed}" was not found for ${baseName} in .an5/snapshots.`);
+}
+/**
+ * Restores a saved `.an5/snapshots/*.bak` backup to the target SQLite database,
+ * optionally taking a pre-restore safety snapshot and clearing stale `-wal`/`-shm`/`-journal` sidecars.
+ */
+function restoreSqliteSnapshot(connectionString, options = {}) {
+    const rootDir = options.rootDir ?? process.cwd();
+    const dbPath = requireSqliteFilePath(connectionString, rootDir);
+    const snapshot = resolveSqliteSnapshot(connectionString, options.snapshotName, rootDir);
+    const targetRelativePath = path_1.default.relative(rootDir, dbPath) || path_1.default.basename(dbPath);
+    const existingSidecars = SQLITE_SIDECAR_SUFFIXES
+        .map((suffix) => `${dbPath}${suffix}`)
+        .filter((sidecar) => fs_1.default.existsSync(sidecar));
+    if (options.dryRun) {
+        return {
+            dryRun: true,
+            targetPath: dbPath,
+            targetRelativePath,
+            snapshot,
+            removedSidecars: existingSidecars.map((sidecar) => path_1.default.relative(rootDir, sidecar)),
+        };
+    }
+    const targetDir = path_1.default.dirname(dbPath);
+    fs_1.default.mkdirSync(targetDir, { recursive: true });
+    // Stage a copy next to the destination first so retention pruning during the
+    // pre-restore safety snapshot cannot delete the snapshot being restored.
+    const tmpPath = path_1.default.join(targetDir, `.${path_1.default.basename(dbPath)}.an5-restore-${process.pid}-${Date.now()}.tmp`);
+    fs_1.default.copyFileSync(snapshot.fullPath, tmpPath);
+    let backupRelativePath;
+    try {
+        if (fs_1.default.existsSync(dbPath) && !options.skipSnapshot) {
+            backupRelativePath = snapshotSqliteIfNeeded(connectionString, {
+                rootDir,
+                maxSnapshots: options.maxSnapshots,
+            });
+        }
+        fs_1.default.renameSync(tmpPath, dbPath);
+    }
+    catch (err) {
+        try {
+            if (fs_1.default.existsSync(tmpPath))
+                fs_1.default.unlinkSync(tmpPath);
+        }
+        catch {
+            // Ignore staging cleanup errors.
+        }
+        throw err;
+    }
+    const removedSidecars = [];
+    for (const sidecar of existingSidecars) {
+        if (!fs_1.default.existsSync(sidecar))
+            continue;
+        fs_1.default.unlinkSync(sidecar);
+        removedSidecars.push(path_1.default.relative(rootDir, sidecar));
+    }
+    return {
+        dryRun: false,
+        targetPath: dbPath,
+        targetRelativePath,
+        snapshot,
+        backupRelativePath,
+        removedSidecars,
+    };
 }

@@ -65,6 +65,10 @@ async function push() {
         throw new field_types_1.FieldTypeError(provider, issues);
     console.log(`${dryRun ? '🔍 Previewing schema changes (dry-run)' : '🚀 Pushing schema to database'} (${field_types_1.PROVIDER_LABELS[provider]})...`);
     const connStr = (0, config_1.resolveConnectionString)(config, process.env, 'db:push');
+    const existingSqlite = provider === 'sqlite' ? (0, sqlite_snapshot_1.resolveSqliteFilePath)(connStr, rootDir) : null;
+    if (!dryRun && !skipSnapshot && existingSqlite && fs_1.default.existsSync(existingSqlite)) {
+        await (await getDb()).$executeRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)').catch(() => undefined);
+    }
     const snapshotRel = (0, sqlite_snapshot_1.snapshotSqliteIfNeeded)(connStr, { dryRun, skipSnapshot, rootDir });
     if (snapshotRel) {
         console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);

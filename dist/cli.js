@@ -31,6 +31,11 @@ Commands:
     status                                         View migration status
   db:seed, seed              Run project seed script (seed.ts / seed.js)
   db:cleanup, cleanup [--preview] [--no-snapshot]  Clean up extra database tables and views
+  db:snapshot, snapshot      Manage SQLite snapshots in .an5/snapshots/:
+    list                     List available snapshots (default)
+    create                   Save a manual SQLite snapshot
+    restore [<file>] [--preview] [--no-snapshot]  Restore a snapshot and clear WAL/SHM sidecars
+  db:restore, restore [<file>] [--preview] [--no-snapshot]  Shorthand for db:snapshot restore
 
 Options:
   -v, --version              Show version number
@@ -151,6 +156,18 @@ function main(rawArgs = process.argv.slice(2)) {
         case 'cleanup': {
             const script = resolveCommandScript('cleanup');
             runScript(script, rest);
+            break;
+        }
+        case 'db:snapshot':
+        case 'snapshot': {
+            const script = resolveCommandScript('snapshot');
+            runScript(script, rest);
+            break;
+        }
+        case 'db:restore':
+        case 'restore': {
+            const script = resolveCommandScript('snapshot');
+            runScript(script, ['restore', ...rest]);
             break;
         }
         case 'db:migrate':
