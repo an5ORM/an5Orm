@@ -62,6 +62,8 @@ export interface DbColumn {
   precision?: number;
   scale?: number;
   datetimePrecision?: number;
+  vectorDimensions?: number | null;
+  vectorBaseType?: string | null;
   isNullable: boolean;
   isPrimaryKey: boolean;
   isIdentity: boolean;
@@ -314,6 +316,16 @@ export function formatDbColumnSqlType(column: DbColumn, provider: Provider = col
     return base;
   }
   const base = parseSqlType(column.dataType || '');
+  if (base === 'VECTOR') {
+    if (column.vectorDimensions && column.vectorDimensions > 0) {
+      const baseType = column.vectorBaseType?.trim().toLowerCase();
+      if (baseType && baseType !== 'float32') {
+        return `VECTOR(${column.vectorDimensions},${baseType.toUpperCase()})`;
+      }
+      return `VECTOR(${column.vectorDimensions})`;
+    }
+    return 'VECTOR';
+  }
   if ((base === 'NVARCHAR' || base === 'NCHAR') && typeof column.maxLength === 'number') {
     return `${base}(${column.maxLength < 0 ? 'MAX' : Math.floor(column.maxLength / 2)})`;
   }
@@ -361,6 +373,18 @@ function normalizeMysqlType(rawType: string): string {
     .replace(/^(?:NUMERIC|FIXED)(?=\(|$)/, 'DECIMAL')
     .replace(/^(?:DOUBLE PRECISION|REAL)$/, 'DOUBLE')
     .replace(/^(DATETIME|TIMESTAMP|TIME)\(0\)$/, '$1');
+}
+
+function normalizeMssqlType(rawType: string): string {
+  return rawType
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\(\s*/g, '(')
+    .replace(/\s*\)/g, ')')
+    .replace(/\s*,\s*/g, ',')
+    .replace(/^VECTOR\((\d+),FLOAT32\)$/, 'VECTOR($1)')
+    .replace(/^(DATETIME2|TIME|DATETIMEOFFSET)\(7\)$/, '$1');
 }
 
 export function mapDefault(val: string): string {
@@ -1375,11 +1399,12 @@ export function generateColumnDiff(
           ? (/^VECTOR\s*(\(|$)/i.test(f.sqlType)
             ? 'BLOB'
             : f.sqlType.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s*,\s*/g, ','))
-          : f.sqlType.toUpperCase();
+          : normalizeMssqlType(f.sqlType);
     const dbType = formatDbColumnSqlType(existing, provider);
+    const normalizedDbType = provider === 'mssql' ? normalizeMssqlType(dbType) : dbType;
     const schemaNullable = f.isOptional;
     const dbNullable = Boolean(existing.isNullable);
-    const typeChanged = schemaType !== dbType;
+    const typeChanged = schemaType !== normalizedDbType;
     const nullableChanged = schemaNullable !== dbNullable;
 
     if (typeChanged || nullableChanged) {

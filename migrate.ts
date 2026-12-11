@@ -60,6 +60,7 @@ const migrationTableName = migrationProvider === 'mssql'
   : migrationDialect.quoteTable('_an5_migrations');
 let postgresDefaultSchema: string | undefined;
 let mysqlDefaultDatabase: string | undefined;
+let mssqlHasVectorCatalog: boolean | null = null;
 
 function currentDefaultSchema(): string | undefined {
   if (migrationProvider === 'postgres') return postgresDefaultSchema;
@@ -195,6 +196,19 @@ async function getMysqlDefaultDatabase(executor?: MigrationExecutor): Promise<st
   return dbName;
 }
 
+async function hasMssqlVectorCatalog(): Promise<boolean> {
+  if (mssqlHasVectorCatalog !== null) return mssqlHasVectorCatalog;
+  try {
+    const rows = await (await getDb()).$queryRawUnsafe<{ hasVec: number | null }>(
+      `SELECT COL_LENGTH('sys.columns', 'vector_dimensions') AS hasVec`,
+    );
+    mssqlHasVectorCatalog = Boolean(rows[0]?.hasVec);
+  } catch {
+    mssqlHasVectorCatalog = false;
+  }
+  return mssqlHasVectorCatalog;
+}
+
 // ─── Schema Parser ───────────────────────────────────────────────────────────
 
 function parseSchema(): SchemaModel[] {
@@ -302,6 +316,9 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
       provider: 'mysql' as const,
     }));
   }
+  const vectorSelect = (await hasMssqlVectorCatalog())
+    ? `,\n      c.vector_dimensions AS vectorDimensions,\n      c.vector_base_type_desc AS vectorBaseType`
+    : '';
   return (await getDb()).$queryRawUnsafe<DbColumn>(`
     SELECT
       c.name AS columnName,
@@ -312,7 +329,7 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
       c.is_nullable AS isNullable,
       pk.is_primary_key AS isPrimaryKey,
       c.is_identity AS isIdentity,
-      d.definition AS defaultValue
+      d.definition AS defaultValue${vectorSelect}
     FROM sys.columns c
     JOIN sys.types ty ON c.user_type_id = ty.user_type_id
     LEFT JOIN (

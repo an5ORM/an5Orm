@@ -45,6 +45,7 @@ function legacyBlockName(objectName) {
     return objectName.charAt(0).toUpperCase() + objectName.slice(1).replace(/s$/, "");
 }
 async function pull() {
+    var _a;
     const provider = (0, config_1.providerFromConfig)(config, process.env);
     refuseUnsupportedPullProvider(provider, "db:pull");
     console.log("🔍 Pulling schema from database...");
@@ -375,22 +376,31 @@ async function pull() {
             i.is_unique AS isUnique,
             i.is_primary_key AS isPrimaryKey,
             c.name AS columnName,
-            ic.key_ordinal AS keyOrdinal
+            ic.key_ordinal AS keyOrdinal,
+            ic.is_included_column AS isIncludedColumn,
+            i.filter_definition AS filterDefinition
         FROM sys.indexes i
         JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
         JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
         WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
-        ORDER BY i.name, ic.key_ordinal
+        ORDER BY i.name, ic.is_included_column, ic.key_ordinal, ic.index_column_id
       `, mssqlObjectName);
             for (const idx of indexes) {
                 if (!indexGroups[idx.indexName]) {
                     indexGroups[idx.indexName] = {
                         isUnique: idx.isUnique === 1 || idx.isUnique === true,
                         isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-                        columns: []
+                        columns: [],
+                        ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
                     };
                 }
-                indexGroups[idx.indexName].columns.push(idx.columnName);
+                if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
+                    (_a = indexGroups[idx.indexName]).includeColumns ?? (_a.includeColumns = []);
+                    indexGroups[idx.indexName].includeColumns.push(idx.columnName);
+                }
+                else {
+                    indexGroups[idx.indexName].columns.push(idx.columnName);
+                }
             }
         }
         const uniqueColumns = new Map();
@@ -408,7 +418,12 @@ async function pull() {
                 }
             }
             else {
-                modelIndexes.push({ name, columns: info.columns });
+                modelIndexes.push({
+                    name,
+                    columns: info.columns,
+                    ...(info.includeColumns?.length ? { includeColumns: info.includeColumns } : {}),
+                    ...(info.filter ? { filter: info.filter } : {}),
+                });
             }
         }
         const expectedSchema = schemaName && (!defaultSchema || schemaName.toLowerCase() !== defaultSchema.toLowerCase())
@@ -538,12 +553,16 @@ async function pull() {
             modelStr += `  ${key}\n`;
         }
         const indexStrings = new Set();
-        for (const { name, columns: cols } of modelIndexes) {
-            const defaultIdxName = `IX_${safeTable}_${safeIdent(cols.join("_"))}`;
-            const mapOption = dialect.supportsNamedUniqueConstraint && name.toLowerCase() !== defaultIdxName.toLowerCase()
-                ? `, map: "${name}"`
-                : "";
-            indexStrings.add(`@@index([${cols.join(", ")}]${mapOption})`);
+        for (const { name, columns: cols, includeColumns, filter } of modelIndexes) {
+            indexStrings.add((0, pull_schema_1.buildIndexDirectiveLine)({
+                name,
+                columns: cols,
+                includeColumns,
+                filter,
+                safeTable,
+                safeIndexIdent: safeIdent(cols.join("_")),
+                supportsNamedConstraints: dialect.supportsNamedUniqueConstraint,
+            }));
         }
         for (const key of indexStrings) {
             modelStr += `  ${key}\n`;
@@ -664,7 +683,7 @@ async function pull() {
               JOIN sys.types ty ON c.user_type_id = ty.user_type_id
               WHERE c.object_id = OBJECT_ID(@p_0)
               ORDER BY c.column_id
-            `, key);
+            `, schemaName ? `${schemaName}.${viewName}` : viewName);
         const block = (0, pull_schema_1.buildViewBlock)({ modelName, viewName, schemaName, columns, definition, provider, defaultSchema });
         if (block === null) {
             // Without a definition there is nothing to put in `@@sql`, and a view block

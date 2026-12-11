@@ -12,7 +12,7 @@ assert.ok(packageJson.scripts && packageJson.scripts['db:migrate:apply'], 'Expec
 assert.ok(packageJson.scripts && packageJson.scripts['db:migrate:rollback'], 'Expected db:migrate:rollback script');
 assert.strictEqual(
   packageJson.scripts && packageJson.scripts['test:integration:live'],
-  'node test/live-db.integration.test.js && node test/postgres-migrate.integration.test.js && node test/mysql-migrate.integration.test.js',
+  'node test/live-db.integration.test.js && node --test test/pull.mssql.test.js && node --test test/migrate.mssql.test.js && node test/postgres-migrate.integration.test.js && node test/mysql-migrate.integration.test.js',
 );
 assert.strictEqual(packageJson.scripts && packageJson.scripts['test:integration:postgres'], 'node test/postgres-migrate.integration.test.js');
 assert.strictEqual(packageJson.scripts && packageJson.scripts['test:integration:mysql'], 'node test/mysql-migrate.integration.test.js');

@@ -11,6 +11,7 @@ exports.defaultAttributeForColumn = defaultAttributeForColumn;
 exports.blockRange = blockRange;
 exports.qualifiedBlockKey = qualifiedBlockKey;
 exports.blockNameForObject = blockNameForObject;
+exports.buildIndexDirectiveLine = buildIndexDirectiveLine;
 exports.buildViewBlock = buildViewBlock;
 /**
  * Pure helpers for `db:pull`.
@@ -26,7 +27,9 @@ const field_types_1 = require("./field-types");
 /**
  * The schema type of an introspected SQL Server column.
  *
- * `max_length` is bytes, so the character types divide it by two; `-1` is `MAX`.
+ * `max_length` is bytes: Unicode types (`NVARCHAR`, `NCHAR`) use 2 bytes per
+ * UTF-16 code unit, while single-byte character and binary types (`VARCHAR`,
+ * `CHAR`, `VARBINARY`, `BINARY`) use 1 byte per unit; `-1` is `MAX`.
  * Tables and views describe their columns the same way, so they share this.
  */
 function sqlServerTypeForColumn(col) {
@@ -42,17 +45,28 @@ function sqlServerTypeForColumn(col) {
         }
         return 'VECTOR';
     }
-    else if (dt === 'nvarchar' || dt === 'varchar') {
-        sqlType = col.maxLength === -1 ? `${sqlType.toUpperCase()}(MAX)` : `${sqlType.toUpperCase()}(${col.maxLength / 2})`;
+    else if (dt === 'nvarchar' || dt === 'nchar') {
+        sqlType = dt === 'nvarchar' && col.maxLength === -1
+            ? 'NVARCHAR(MAX)'
+            : `${sqlType}(${Math.floor(col.maxLength / 2)})`;
     }
-    else if (dt === 'char' || dt === 'nchar') {
-        sqlType = `${sqlType.toUpperCase()}(${col.maxLength / 2})`;
+    else if (dt === 'varchar' || dt === 'char') {
+        sqlType = dt === 'varchar' && col.maxLength === -1
+            ? 'VARCHAR(MAX)'
+            : `${sqlType}(${col.maxLength})`;
     }
     else if (dt === 'varbinary' || dt === 'binary') {
-        sqlType = col.maxLength === -1 ? `${sqlType.toUpperCase()}(MAX)` : `${sqlType.toUpperCase()}(${col.maxLength})`;
+        sqlType = dt === 'varbinary' && col.maxLength === -1
+            ? 'VARBINARY(MAX)'
+            : `${sqlType}(${col.maxLength})`;
     }
     else if (dt === 'decimal' || dt === 'numeric') {
-        sqlType = `${sqlType.toUpperCase()}(${col.precision}, ${col.scale})`;
+        sqlType = `${sqlType}(${col.precision}, ${col.scale})`;
+    }
+    else if (dt === 'datetime2' || dt === 'datetimeoffset' || dt === 'time') {
+        if (typeof col.scale === 'number' && col.scale >= 0 && col.scale < 7) {
+            sqlType = `${sqlType}(${col.scale})`;
+        }
     }
     return sqlType;
 }
@@ -469,6 +483,23 @@ function blockNameForObject(objectName) {
     if (/s$/i.test(capitalized))
         return capitalized.slice(0, -1);
     return capitalized;
+}
+/** Formats an `@@index(...)` model directive, preserving optional map, include, and filter metadata. */
+function buildIndexDirectiveLine(input) {
+    const defaultIdxName = `IX_${input.safeTable}_${input.safeIndexIdent}`;
+    const options = [];
+    if (input.supportsNamedConstraints && input.name.toLowerCase() !== defaultIdxName.toLowerCase()) {
+        options.push(`map: "${input.name}"`);
+    }
+    if (input.includeColumns && input.includeColumns.length > 0) {
+        options.push(`include: [${input.includeColumns.join(', ')}]`);
+    }
+    if (input.filter) {
+        const escaped = input.filter.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        options.push(`filter: "${escaped}"`);
+    }
+    const suffix = options.length > 0 ? `, ${options.join(', ')}` : '';
+    return `@@index([${input.columns.join(', ')}]${suffix})`;
 }
 /**
  * A `view` block for a catalog view.

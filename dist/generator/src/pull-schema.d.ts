@@ -18,7 +18,9 @@ export interface PulledColumn {
 /**
  * The schema type of an introspected SQL Server column.
  *
- * `max_length` is bytes, so the character types divide it by two; `-1` is `MAX`.
+ * `max_length` is bytes: Unicode types (`NVARCHAR`, `NCHAR`) use 2 bytes per
+ * UTF-16 code unit, while single-byte character and binary types (`VARCHAR`,
+ * `CHAR`, `VARBINARY`, `BINARY`) use 1 byte per unit; `-1` is `MAX`.
  * Tables and views describe their columns the same way, so they share this.
  */
 export declare function sqlServerTypeForColumn(col: PulledColumn): string;
@@ -90,6 +92,16 @@ export declare function qualifiedBlockKey(name: string, schemaName: string | und
  * called.
  */
 export declare function blockNameForObject(objectName: string): string;
+/** Formats an `@@index(...)` model directive, preserving optional map, include, and filter metadata. */
+export declare function buildIndexDirectiveLine(input: {
+    name: string;
+    columns: readonly string[];
+    includeColumns?: readonly string[];
+    filter?: string | null;
+    safeTable: string;
+    safeIndexIdent: string;
+    supportsNamedConstraints: boolean;
+}): string;
 /**
  * A `view` block for a catalog view.
  *

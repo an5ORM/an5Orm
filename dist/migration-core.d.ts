@@ -40,6 +40,8 @@ export interface DbColumn {
     precision?: number;
     scale?: number;
     datetimePrecision?: number;
+    vectorDimensions?: number | null;
+    vectorBaseType?: string | null;
     isNullable: boolean;
     isPrimaryKey: boolean;
     isIdentity: boolean;

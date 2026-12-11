@@ -212,6 +212,16 @@ function formatDbColumnSqlType(column, provider = column.provider ?? field_types
         return base;
     }
     const base = parseSqlType(column.dataType || '');
+    if (base === 'VECTOR') {
+        if (column.vectorDimensions && column.vectorDimensions > 0) {
+            const baseType = column.vectorBaseType?.trim().toLowerCase();
+            if (baseType && baseType !== 'float32') {
+                return `VECTOR(${column.vectorDimensions},${baseType.toUpperCase()})`;
+            }
+            return `VECTOR(${column.vectorDimensions})`;
+        }
+        return 'VECTOR';
+    }
     if ((base === 'NVARCHAR' || base === 'NCHAR') && typeof column.maxLength === 'number') {
         return `${base}(${column.maxLength < 0 ? 'MAX' : Math.floor(column.maxLength / 2)})`;
     }
@@ -257,6 +267,17 @@ function normalizeMysqlType(rawType) {
         .replace(/^(?:NUMERIC|FIXED)(?=\(|$)/, 'DECIMAL')
         .replace(/^(?:DOUBLE PRECISION|REAL)$/, 'DOUBLE')
         .replace(/^(DATETIME|TIMESTAMP|TIME)\(0\)$/, '$1');
+}
+function normalizeMssqlType(rawType) {
+    return rawType
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, ' ')
+        .replace(/\(\s*/g, '(')
+        .replace(/\s*\)/g, ')')
+        .replace(/\s*,\s*/g, ',')
+        .replace(/^VECTOR\((\d+),FLOAT32\)$/, 'VECTOR($1)')
+        .replace(/^(DATETIME2|TIME|DATETIMEOFFSET)\(7\)$/, '$1');
 }
 function mapDefault(val) {
     if (val === 'uuid()')
@@ -1154,11 +1175,12 @@ function generateColumnDiff(model, dbColumns, ops, provider = field_types_1.DEFA
                     ? (/^VECTOR\s*(\(|$)/i.test(f.sqlType)
                         ? 'BLOB'
                         : f.sqlType.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s*,\s*/g, ','))
-                    : f.sqlType.toUpperCase();
+                    : normalizeMssqlType(f.sqlType);
         const dbType = formatDbColumnSqlType(existing, provider);
+        const normalizedDbType = provider === 'mssql' ? normalizeMssqlType(dbType) : dbType;
         const schemaNullable = f.isOptional;
         const dbNullable = Boolean(existing.isNullable);
-        const typeChanged = schemaType !== dbType;
+        const typeChanged = schemaType !== normalizedDbType;
         const nullableChanged = schemaNullable !== dbNullable;
         if (typeChanged || nullableChanged) {
             const detail = typeChanged

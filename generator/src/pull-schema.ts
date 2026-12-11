@@ -30,7 +30,9 @@ export interface PulledColumn {
 /**
  * The schema type of an introspected SQL Server column.
  *
- * `max_length` is bytes, so the character types divide it by two; `-1` is `MAX`.
+ * `max_length` is bytes: Unicode types (`NVARCHAR`, `NCHAR`) use 2 bytes per
+ * UTF-16 code unit, while single-byte character and binary types (`VARCHAR`,
+ * `CHAR`, `VARBINARY`, `BINARY`) use 1 byte per unit; `-1` is `MAX`.
  * Tables and views describe their columns the same way, so they share this.
  */
 export function sqlServerTypeForColumn(col: PulledColumn): string {
@@ -46,14 +48,24 @@ export function sqlServerTypeForColumn(col: PulledColumn): string {
       return `VECTOR(${col.vectorDimensions})`;
     }
     return 'VECTOR';
-  } else if (dt === 'nvarchar' || dt === 'varchar') {
-    sqlType = col.maxLength === -1 ? `${sqlType.toUpperCase()}(MAX)` : `${sqlType.toUpperCase()}(${col.maxLength / 2})`;
-  } else if (dt === 'char' || dt === 'nchar') {
-    sqlType = `${sqlType.toUpperCase()}(${col.maxLength / 2})`;
+  } else if (dt === 'nvarchar' || dt === 'nchar') {
+    sqlType = dt === 'nvarchar' && col.maxLength === -1
+      ? 'NVARCHAR(MAX)'
+      : `${sqlType}(${Math.floor(col.maxLength / 2)})`;
+  } else if (dt === 'varchar' || dt === 'char') {
+    sqlType = dt === 'varchar' && col.maxLength === -1
+      ? 'VARCHAR(MAX)'
+      : `${sqlType}(${col.maxLength})`;
   } else if (dt === 'varbinary' || dt === 'binary') {
-    sqlType = col.maxLength === -1 ? `${sqlType.toUpperCase()}(MAX)` : `${sqlType.toUpperCase()}(${col.maxLength})`;
+    sqlType = dt === 'varbinary' && col.maxLength === -1
+      ? 'VARBINARY(MAX)'
+      : `${sqlType}(${col.maxLength})`;
   } else if (dt === 'decimal' || dt === 'numeric') {
-    sqlType = `${sqlType.toUpperCase()}(${col.precision}, ${col.scale})`;
+    sqlType = `${sqlType}(${col.precision}, ${col.scale})`;
+  } else if (dt === 'datetime2' || dt === 'datetimeoffset' || dt === 'time') {
+    if (typeof col.scale === 'number' && col.scale >= 0 && col.scale < 7) {
+      sqlType = `${sqlType}(${col.scale})`;
+    }
   }
 
   return sqlType;
@@ -494,6 +506,32 @@ export function blockNameForObject(objectName: string): string {
   if (/(?:ss|us|is)$/i.test(capitalized)) return capitalized;
   if (/s$/i.test(capitalized)) return capitalized.slice(0, -1);
   return capitalized;
+}
+
+/** Formats an `@@index(...)` model directive, preserving optional map, include, and filter metadata. */
+export function buildIndexDirectiveLine(input: {
+  name: string;
+  columns: readonly string[];
+  includeColumns?: readonly string[];
+  filter?: string | null;
+  safeTable: string;
+  safeIndexIdent: string;
+  supportsNamedConstraints: boolean;
+}): string {
+  const defaultIdxName = `IX_${input.safeTable}_${input.safeIndexIdent}`;
+  const options: string[] = [];
+  if (input.supportsNamedConstraints && input.name.toLowerCase() !== defaultIdxName.toLowerCase()) {
+    options.push(`map: "${input.name}"`);
+  }
+  if (input.includeColumns && input.includeColumns.length > 0) {
+    options.push(`include: [${input.includeColumns.join(', ')}]`);
+  }
+  if (input.filter) {
+    const escaped = input.filter.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    options.push(`filter: "${escaped}"`);
+  }
+  const suffix = options.length > 0 ? `, ${options.join(', ')}` : '';
+  return `@@index([${input.columns.join(', ')}]${suffix})`;
 }
 
 /**

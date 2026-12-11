@@ -8,6 +8,7 @@ import { dialectFor } from "./generator/src/dialect";
 import {
   blockNameForObject,
   blockRange,
+  buildIndexDirectiveLine,
   buildViewBlock,
   columnTypeForProvider,
   defaultAttributeForColumn,
@@ -319,7 +320,13 @@ async function pull() {
             `, mssqlObjectName);
 
     // Get indexes
-    const indexGroups: Record<string, { isUnique: boolean; isPrimaryKey: boolean; columns: string[] }> = {};
+    const indexGroups: Record<string, {
+      isUnique: boolean;
+      isPrimaryKey: boolean;
+      columns: string[];
+      includeColumns?: string[];
+      filter?: string;
+    }> = {};
     if (isSqlite) {
       const pragmaIndexes = await db.$queryRawUnsafe<{ name: string; unique: number; origin: string }>(
         `PRAGMA index_list(${sqliteDialect.quoteTable(tableName)})`
@@ -406,12 +413,14 @@ async function pull() {
             i.is_unique AS isUnique,
             i.is_primary_key AS isPrimaryKey,
             c.name AS columnName,
-            ic.key_ordinal AS keyOrdinal
+            ic.key_ordinal AS keyOrdinal,
+            ic.is_included_column AS isIncludedColumn,
+            i.filter_definition AS filterDefinition
         FROM sys.indexes i
         JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
         JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
         WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
-        ORDER BY i.name, ic.key_ordinal
+        ORDER BY i.name, ic.is_included_column, ic.key_ordinal, ic.index_column_id
       `, mssqlObjectName);
 
       for (const idx of indexes) {
@@ -419,16 +428,22 @@ async function pull() {
           indexGroups[idx.indexName] = {
             isUnique: idx.isUnique === 1 || idx.isUnique === true,
             isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-            columns: []
+            columns: [],
+            ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
           };
         }
-        indexGroups[idx.indexName].columns.push(idx.columnName);
+        if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
+          indexGroups[idx.indexName].includeColumns ??= [];
+          indexGroups[idx.indexName].includeColumns!.push(idx.columnName);
+        } else {
+          indexGroups[idx.indexName].columns.push(idx.columnName);
+        }
       }
     }
 
     const uniqueColumns = new Map<string, string>();
     const compoundUniques: Array<{ name: string; columns: string[] }> = [];
-    const modelIndexes: Array<{ name: string; columns: string[] }> = [];
+    const modelIndexes: Array<{ name: string; columns: string[]; includeColumns?: string[]; filter?: string }> = [];
 
     for (const [name, info] of Object.entries(indexGroups)) {
       if (info.isPrimaryKey) continue;
@@ -440,7 +455,12 @@ async function pull() {
           compoundUniques.push({ name, columns: info.columns });
         }
       } else {
-        modelIndexes.push({ name, columns: info.columns });
+        modelIndexes.push({
+          name,
+          columns: info.columns,
+          ...(info.includeColumns?.length ? { includeColumns: info.includeColumns } : {}),
+          ...(info.filter ? { filter: info.filter } : {}),
+        });
       }
     }
 
@@ -582,12 +602,16 @@ async function pull() {
     }
 
     const indexStrings = new Set<string>();
-    for (const { name, columns: cols } of modelIndexes) {
-      const defaultIdxName = `IX_${safeTable}_${safeIdent(cols.join("_"))}`;
-      const mapOption = dialect.supportsNamedUniqueConstraint && name.toLowerCase() !== defaultIdxName.toLowerCase()
-        ? `, map: "${name}"`
-        : "";
-      indexStrings.add(`@@index([${cols.join(", ")}]${mapOption})`);
+    for (const { name, columns: cols, includeColumns, filter } of modelIndexes) {
+      indexStrings.add(buildIndexDirectiveLine({
+        name,
+        columns: cols,
+        includeColumns,
+        filter,
+        safeTable,
+        safeIndexIdent: safeIdent(cols.join("_")),
+        supportsNamedConstraints: dialect.supportsNamedUniqueConstraint,
+      }));
     }
     for (const key of indexStrings) {
       modelStr += `  ${key}\n`;
@@ -716,7 +740,7 @@ async function pull() {
               JOIN sys.types ty ON c.user_type_id = ty.user_type_id
               WHERE c.object_id = OBJECT_ID(@p_0)
               ORDER BY c.column_id
-            `, key);
+            `, schemaName ? `${schemaName}.${viewName}` : viewName);
 
     const block = buildViewBlock({ modelName, viewName, schemaName, columns, definition, provider, defaultSchema });
     if (block === null) {
