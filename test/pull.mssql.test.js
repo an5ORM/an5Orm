@@ -207,7 +207,7 @@ maybeLive('db:pull introspects SQL Server tables, VARCHAR/CHAR lengths, covered 
       await db._executeRaw(`
         CREATE TABLE [dbo].[widgets] (
           [id] INT IDENTITY(1,1) PRIMARY KEY,
-          [sku] VARCHAR(100) NOT NULL CONSTRAINT [UQ_widgets_sku] UNIQUE,
+          [sku] VARCHAR(100) NOT NULL CONSTRAINT [UQ_custom_widgets_sku] UNIQUE,
           [tag] CHAR(8) NOT NULL,
           [name] NVARCHAR(120) NULL,
           [price] DECIMAL(10, 2) NOT NULL CONSTRAINT [DF_widgets_price] DEFAULT ((0)),
@@ -253,7 +253,7 @@ maybeLive('db:pull introspects SQL Server tables, VARCHAR/CHAR lengths, covered 
 
     const corePath = path.join(schemaDir, 'core.an5');
     const pulled = fs.readFileSync(corePath, 'utf8');
-    assert.match(pulled, /sku VARCHAR\(100\) @unique\(map: "UQ_widgets_sku"\)/);
+    assert.match(pulled, /sku VARCHAR\(100\) @unique\(map: "UQ_custom_widgets_sku"\)/);
     assert.match(pulled, /tag CHAR\(8\)/);
     assert.match(pulled, /name NVARCHAR\(120\)\?/);
     assert.match(pulled, /price DECIMAL\(10, 2\) @default\(0\)/);
