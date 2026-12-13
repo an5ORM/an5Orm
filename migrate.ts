@@ -20,11 +20,14 @@ import { Provider } from './generator/src/field-types';
 import { dialectFor } from './generator/src/dialect';
 import { migrationProviderError } from './provider-support';
 import { snapshotSqliteIfNeeded } from './sqlite-snapshot';
+import { confirmDestructiveMigration, snapshotMigrationTables } from './data-snapshot';
 import {
   DbColumn,
   SchemaModel,
   TableArtifacts,
   buildMigrationFile,
+  detectDestructiveSqlStatements,
+  extractDestructiveBackupTables,
   generateDiff,
   migrationFileName,
   parseDiffCommandOptions,
@@ -884,9 +887,33 @@ async function snapshotBeforeSqliteMutation(db: An5Adapter, skipSnapshot: boolea
   }
 }
 
+async function snapshotBeforeNonSqliteDestructiveMutation(
+  db: An5Adapter,
+  action: 'apply' | 'rollback',
+  migrations: readonly string[],
+  tables: readonly string[],
+  skipSnapshot: boolean | undefined,
+): Promise<void> {
+  if (skipSnapshot || migrationProvider === 'sqlite' || tables.length === 0) return;
+  const result = await snapshotMigrationTables({
+    provider: migrationProvider,
+    action,
+    migrations,
+    tables,
+    queryRows: (sql) => db.$queryRawUnsafe<Record<string, unknown>>(sql),
+    rootDir,
+  });
+  if (result) {
+    const truncatedNote = result.truncatedTables.length > 0
+      ? ` (truncated at row cap for: ${result.truncatedTables.join(', ')})`
+      : '';
+    console.log(`💾 Saved pre-mutation data backup (${result.tableCount} table(s), ${result.totalRows} row(s)): ${result.relativePath}${truncatedNote}`);
+  }
+}
+
 async function cmdApply(args: string[] = []) {
   const options = parseMigrationCommandOptions(args);
-  if (options.rest.length > 0) throw new Error('Apply accepts only the --preview and --no-snapshot options.');
+  if (options.rest.length > 0) throw new Error('Apply accepts only --preview, --no-snapshot, and --yes options.');
   console.log(options.preview ? '\n👀 Previewing pending migrations...\n' : '\n🚀 Applying migrations...\n');
 
   if (listMigrationFiles().length === 0) {
@@ -922,12 +949,47 @@ async function cmdApply(args: string[] = []) {
     return;
   }
 
-  if (!options.skipSnapshot && migrationProvider === 'sqlite') {
-    const appliedBefore = await getAppliedMigrations(db);
-    verifyMigrationHistory(appliedBefore);
-    const appliedSet = new Set(appliedBefore.map(row => row.id));
-    const pendingFiles = listMigrationFiles().filter(file => !appliedSet.has(file));
-    if (pendingFiles.length > 0) {
+  const appliedBefore = await getAppliedMigrations(db);
+  verifyMigrationHistory(appliedBefore);
+  const appliedSet = new Set(appliedBefore.map(row => row.id));
+  const pendingFiles = listMigrationFiles().filter(file => !appliedSet.has(file));
+  if (pendingFiles.length > 0) {
+    const destructiveGroups = pendingFiles
+      .map(file => {
+        const sections = parseMigrationSections(fs.readFileSync(migrationFilePath(file), 'utf8'));
+        const sql = [sections.preflight, sections.up].filter(Boolean).join('\n');
+        return {
+          file,
+          findings: detectDestructiveSqlStatements(sql, migrationProvider),
+        };
+      })
+      .filter(group => group.findings.length > 0);
+
+    if (destructiveGroups.length > 0) {
+      const confirmed = await confirmDestructiveMigration({
+        provider: migrationProvider,
+        action: 'apply',
+        groups: destructiveGroups,
+        yes: options.yes,
+      });
+      if (!confirmed) {
+        throw new Error('Aborted destructive migration apply.');
+      }
+      if (migrationProvider !== 'sqlite') {
+        const backupTables = extractDestructiveBackupTables(
+          destructiveGroups.flatMap(group => group.findings),
+        );
+        await snapshotBeforeNonSqliteDestructiveMutation(
+          db,
+          'apply',
+          destructiveGroups.map(group => group.file),
+          backupTables,
+          options.skipSnapshot,
+        );
+      }
+    }
+
+    if (!options.skipSnapshot && migrationProvider === 'sqlite') {
       await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
     }
   }
@@ -1041,6 +1103,44 @@ async function cmdRollback(args: string[] = []) {
   }
   if (options.preview) return;
 
+  const destructiveGroups = targets
+    .map(migration => {
+      try {
+        const downSql = readRollbackSql(migration);
+        return {
+          file: migration.id,
+          findings: detectDestructiveSqlStatements(downSql, migrationProvider),
+        };
+      } catch {
+        return { file: migration.id, findings: [] };
+      }
+    })
+    .filter(group => group.findings.length > 0);
+
+  if (destructiveGroups.length > 0) {
+    const confirmed = await confirmDestructiveMigration({
+      provider: migrationProvider,
+      action: 'rollback',
+      groups: destructiveGroups,
+      yes: options.yes,
+    });
+    if (!confirmed) {
+      throw new Error('Aborted destructive migration rollback.');
+    }
+    if (migrationProvider !== 'sqlite') {
+      const backupTables = extractDestructiveBackupTables(
+        destructiveGroups.flatMap(group => group.findings),
+      );
+      await snapshotBeforeNonSqliteDestructiveMutation(
+        db,
+        'rollback',
+        destructiveGroups.map(group => group.file),
+        backupTables,
+        options.skipSnapshot,
+      );
+    }
+  }
+
   await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
 
   await withSqliteForeignKeysSuspended(db, async (wasForeignKeysEnabled) => {
@@ -1142,7 +1242,7 @@ async function main() {
   // Checked after the subcommand is known, so a typo gets the usage line instead of
   // a warning about the wrong database.
   if (!MIGRATION_COMMANDS.includes(command as (typeof MIGRATION_COMMANDS)[number])) {
-    console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview] [--no-snapshot]|rollback [--preview] [--no-snapshot] [steps|--to file]|status]');
+    console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview] [--no-snapshot] [--yes|-y]|rollback [--preview] [--no-snapshot] [--yes|-y] [steps|--to file]|status]');
     process.exitCode = 1;
     return;
   }

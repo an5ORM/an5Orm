@@ -26,6 +26,8 @@ exports.splitSqlBatches = splitSqlBatches;
 exports.splitSqlStatements = splitSqlStatements;
 exports.parseRollbackSelection = parseRollbackSelection;
 exports.parseDiffCommandOptions = parseDiffCommandOptions;
+exports.detectDestructiveSqlStatements = detectDestructiveSqlStatements;
+exports.extractDestructiveBackupTables = extractDestructiveBackupTables;
 exports.parseMigrationCommandOptions = parseMigrationCommandOptions;
 const attributes_1 = require("./generator/src/attributes");
 const field_types_1 = require("./generator/src/field-types");
@@ -1822,10 +1824,291 @@ function parseDiffCommandOptions(args) {
     }
     return { allowDestructive };
 }
+function stripSqlCommentsAndStrings(sql) {
+    let out = '';
+    let mode = 'normal';
+    let dollarTag = null;
+    for (let i = 0; i < sql.length; i++) {
+        const ch = sql[i];
+        const next = sql[i + 1] ?? '';
+        if (mode === 'line-comment') {
+            if (ch === '\n') {
+                out += ch;
+                mode = 'normal';
+            }
+            continue;
+        }
+        if (mode === 'block-comment') {
+            if (ch === '*' && next === '/') {
+                out += ' ';
+                i++;
+                mode = 'normal';
+            }
+            continue;
+        }
+        if (mode === 'single') {
+            if (ch === "'" && next === "'") {
+                i++;
+            }
+            else if (ch === "'") {
+                out += "''";
+                mode = 'normal';
+            }
+            continue;
+        }
+        if (mode === 'dollar') {
+            if (dollarTag && sql.startsWith(dollarTag, i)) {
+                out += "''";
+                i += dollarTag.length - 1;
+                dollarTag = null;
+                mode = 'normal';
+            }
+            continue;
+        }
+        if (mode === 'double') {
+            out += ch;
+            if (ch === '"' && next === '"') {
+                out += next;
+                i++;
+            }
+            else if (ch === '"')
+                mode = 'normal';
+            continue;
+        }
+        if (mode === 'backtick') {
+            out += ch;
+            if (ch === '`' && next === '`') {
+                out += next;
+                i++;
+            }
+            else if (ch === '`')
+                mode = 'normal';
+            continue;
+        }
+        if (mode === 'bracket') {
+            out += ch;
+            if (ch === ']' && next === ']') {
+                out += next;
+                i++;
+            }
+            else if (ch === ']')
+                mode = 'normal';
+            continue;
+        }
+        if (ch === '-' && next === '-') {
+            i++;
+            mode = 'line-comment';
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i++;
+            mode = 'block-comment';
+            continue;
+        }
+        if (ch === '$') {
+            const match = sql.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
+            if (match) {
+                dollarTag = match[0];
+                i += match[0].length - 1;
+                mode = 'dollar';
+                continue;
+            }
+        }
+        if (ch === "'") {
+            mode = 'single';
+            continue;
+        }
+        if (ch === '"') {
+            out += ch;
+            mode = 'double';
+            continue;
+        }
+        if (ch === '`') {
+            out += ch;
+            mode = 'backtick';
+            continue;
+        }
+        if (ch === '[') {
+            out += ch;
+            mode = 'bracket';
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+const SQL_IDENT_PART = '(?:\\[(?:[^\\]]|\\]\\])+\\]|"(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_@#][A-Za-z0-9_@$#-]*)';
+const SQL_QUALIFIED_IDENT = `(${SQL_IDENT_PART}(?:\\s*\\.\\s*${SQL_IDENT_PART})?)`;
+function normalizeSqlIdentifierToken(raw) {
+    if (!raw)
+        return undefined;
+    const parts = [];
+    const partPattern = new RegExp(SQL_IDENT_PART, 'g');
+    let match;
+    while ((match = partPattern.exec(raw)) !== null) {
+        let token = match[0].trim();
+        if (token.startsWith('[') && token.endsWith(']')) {
+            token = token.slice(1, -1).replace(/\]\]/g, ']');
+        }
+        else if (token.startsWith('"') && token.endsWith('"')) {
+            token = token.slice(1, -1).replace(/""/g, '"');
+        }
+        else if (token.startsWith('`') && token.endsWith('`')) {
+            token = token.slice(1, -1).replace(/``/g, '`');
+        }
+        if (token)
+            parts.push(token);
+    }
+    return parts.length > 0 ? parts.join('.') : undefined;
+}
+/**
+ * Inspects executable migration SQL and classifies potentially destructive DDL
+ * (`DROP`, `TRUNCATE`, `ALTER COLUMN` / `MODIFY COLUMN`) while ignoring comments
+ * and string literals.
+ */
+function detectDestructiveSqlStatements(sql, _provider = field_types_1.DEFAULT_PROVIDER) {
+    const findings = [];
+    const dropTableRe = new RegExp(`^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${SQL_QUALIFIED_IDENT}`, 'i');
+    const dropViewRe = new RegExp(`^DROP\\s+VIEW\\s+(?:IF\\s+EXISTS\\s+)?${SQL_QUALIFIED_IDENT}`, 'i');
+    const truncateRe = new RegExp(`^TRUNCATE\\s+TABLE\\s+${SQL_QUALIFIED_IDENT}`, 'i');
+    const dropIndexRe = new RegExp(`^DROP\\s+INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+EXISTS\\s+)?${SQL_QUALIFIED_IDENT}(?:\\s+ON\\s+${SQL_QUALIFIED_IDENT})?`, 'i');
+    const alterTableRe = new RegExp(`^ALTER\\s+TABLE\\s+${SQL_QUALIFIED_IDENT}\\s+([\\s\\S]+)$`, 'i');
+    const dropColRe = new RegExp(`\\bDROP\\s+COLUMN\\s+(?:IF\\s+EXISTS\\s+)?(${SQL_IDENT_PART})`, 'gi');
+    const dropConstraintRe = new RegExp(`\\bDROP\\s+(?:CONSTRAINT|FOREIGN\\s+KEY)\\s+(?:IF\\s+EXISTS\\s+)?(${SQL_IDENT_PART})|\\bDROP\\s+PRIMARY\\s+KEY\\b`, 'gi');
+    const alterDropIndexRe = new RegExp(`\\bDROP\\s+(?:INDEX|KEY)\\s+(?:IF\\s+EXISTS\\s+)?(${SQL_IDENT_PART})`, 'gi');
+    const alterColRe = new RegExp(`\\b(?:ALTER\\s+COLUMN|MODIFY(?:\\s+COLUMN)?)\\s+(${SQL_IDENT_PART})(?=\\s|[,;]|$)`, 'gi');
+    for (const batch of splitSqlBatches(sql)) {
+        for (const statement of splitSqlStatements(batch)) {
+            const cleaned = stripSqlCommentsAndStrings(statement).replace(/\s+/g, ' ').trim();
+            if (!cleaned)
+                continue;
+            let m = cleaned.match(dropTableRe);
+            if (m) {
+                const table = normalizeSqlIdentifierToken(m[1]);
+                findings.push({
+                    kind: 'DROP_TABLE',
+                    ...(table !== undefined ? { table } : {}),
+                    sql: statement,
+                    summary: table ? `DROP TABLE ${table}` : 'DROP TABLE',
+                });
+                continue;
+            }
+            m = cleaned.match(dropViewRe);
+            if (m) {
+                const table = normalizeSqlIdentifierToken(m[1]);
+                findings.push({
+                    kind: 'DROP_VIEW',
+                    ...(table !== undefined ? { table } : {}),
+                    sql: statement,
+                    summary: table ? `DROP VIEW ${table}` : 'DROP VIEW',
+                });
+                continue;
+            }
+            m = cleaned.match(truncateRe);
+            if (m) {
+                const table = normalizeSqlIdentifierToken(m[1]);
+                findings.push({
+                    kind: 'TRUNCATE_TABLE',
+                    ...(table !== undefined ? { table } : {}),
+                    sql: statement,
+                    summary: table ? `TRUNCATE TABLE ${table}` : 'TRUNCATE TABLE',
+                });
+                continue;
+            }
+            m = cleaned.match(dropIndexRe);
+            if (m) {
+                const indexName = normalizeSqlIdentifierToken(m[1]);
+                const table = normalizeSqlIdentifierToken(m[2]);
+                findings.push({
+                    kind: 'DROP_INDEX',
+                    ...(table !== undefined ? { table } : {}),
+                    sql: statement,
+                    summary: indexName
+                        ? `DROP INDEX ${indexName}${table ? ` ON ${table}` : ''}`
+                        : 'DROP INDEX',
+                });
+                continue;
+            }
+            const alterMatch = cleaned.match(alterTableRe);
+            if (alterMatch) {
+                const table = normalizeSqlIdentifierToken(alterMatch[1]);
+                const body = alterMatch[2] ?? '';
+                const tableLabel = table ?? '<table?>';
+                // Match clauses inside ALTER TABLE while skipping DROP [COLUMN] ambiguous bare `DROP <col>` only when not keyworded:
+                let clauseMatch;
+                while ((clauseMatch = dropColRe.exec(body)) !== null) {
+                    const column = normalizeSqlIdentifierToken(clauseMatch[1]);
+                    findings.push({
+                        kind: 'DROP_COLUMN',
+                        ...(table !== undefined ? { table } : {}),
+                        ...(column !== undefined ? { column } : {}),
+                        sql: statement,
+                        summary: `ALTER TABLE ${tableLabel} DROP COLUMN ${column ?? ''}`.trim(),
+                    });
+                }
+                while ((clauseMatch = dropConstraintRe.exec(body)) !== null) {
+                    const name = normalizeSqlIdentifierToken(clauseMatch[1]);
+                    findings.push({
+                        kind: 'DROP_CONSTRAINT',
+                        ...(table !== undefined ? { table } : {}),
+                        sql: statement,
+                        summary: name ? `ALTER TABLE ${tableLabel} DROP CONSTRAINT ${name}` : `ALTER TABLE ${tableLabel} DROP PRIMARY KEY`,
+                    });
+                }
+                while ((clauseMatch = alterDropIndexRe.exec(body)) !== null) {
+                    const name = normalizeSqlIdentifierToken(clauseMatch[1]);
+                    findings.push({
+                        kind: 'DROP_INDEX',
+                        ...(table !== undefined ? { table } : {}),
+                        sql: statement,
+                        summary: `ALTER TABLE ${tableLabel} DROP INDEX ${name ?? ''}`.trim(),
+                    });
+                }
+                while ((clauseMatch = alterColRe.exec(body)) !== null) {
+                    const column = normalizeSqlIdentifierToken(clauseMatch[1]);
+                    // Guard against "ALTER TABLE t ALTER COLUMN" false matches where keyword follows MODIFY without column:
+                    findings.push({
+                        kind: 'ALTER_COLUMN',
+                        ...(table !== undefined ? { table } : {}),
+                        ...(column !== undefined ? { column } : {}),
+                        sql: statement,
+                        summary: `ALTER TABLE ${tableLabel} ALTER/MODIFY COLUMN ${column ?? ''}`.trim(),
+                    });
+                }
+            }
+        }
+    }
+    return findings;
+}
+/**
+ * Extracts unique non-reserved table names whose rows may be truncated or lost
+ * when applying destructive table/column statements.
+ */
+function extractDestructiveBackupTables(findings) {
+    const seen = new Set();
+    const tables = [];
+    for (const finding of findings) {
+        if (finding.kind !== 'DROP_TABLE' &&
+            finding.kind !== 'DROP_COLUMN' &&
+            finding.kind !== 'TRUNCATE_TABLE' &&
+            finding.kind !== 'ALTER_COLUMN') {
+            continue;
+        }
+        if (!finding.table || isReservedMigrationTable(finding.table))
+            continue;
+        const key = finding.table.toLowerCase();
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        tables.push(finding.table);
+    }
+    return tables;
+}
 function parseMigrationCommandOptions(args) {
     const rest = [];
     let preview = false;
     let skipSnapshot = false;
+    let yes = false;
     for (const arg of args) {
         if (arg === '--preview') {
             preview = true;
@@ -1833,12 +2116,15 @@ function parseMigrationCommandOptions(args) {
         else if (arg === '--no-snapshot') {
             skipSnapshot = true;
         }
+        else if (arg === '--yes' || arg === '-y') {
+            yes = true;
+        }
         else {
             if (arg.startsWith('-') && arg !== '--to') {
-                throw new Error(`Unknown migration option: ${arg}; use --preview or --no-snapshot`);
+                throw new Error(`Unknown migration option: ${arg}; use --preview, --no-snapshot, or --yes`);
             }
             rest.push(arg);
         }
     }
-    return { preview, skipSnapshot, rest };
+    return { preview, skipSnapshot, ...(yes ? { yes: true } : {}), rest };
 }

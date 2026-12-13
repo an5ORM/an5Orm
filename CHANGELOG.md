@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Destructive migration confirmation and non-SQLite pre-mutation data backups (`migration-core.ts`, `data-snapshot.ts`, `migrate.ts`, `cli.ts`)** — added `detectDestructiveSqlStatements()`, `extractDestructiveBackupTables()`, and `confirmDestructiveMigration()` plus `--yes` / `-y` flag support for `db:migrate apply` and `db:migrate rollback` (`parseMigrationCommandOptions` and CLI `--help`). Interactive terminals now warn and prompt before running executable `DROP` / `TRUNCATE` / `ALTER COLUMN` / `MODIFY COLUMN` SQL unless `--yes`/`-y` is passed, and non-SQLite providers (`mssql`, `postgres`, `mysql`) save bounded pre-mutation JSON row-data backups in `.an5/snapshots/pre-migrate-*.json` (up to 1,000 rows per affected table, retaining the 5 most recent backups) unless `--no-snapshot` is passed; verified in `test/migration-safety.test.js`.
 - **SQL Server (`mssql`) `db:pull` and `db:migrate` test suites (`test/pull.mssql.test.js`, `test/migrate.mssql.test.js`)** — added dedicated offline unit coverage and isolated live SQL Server integration tests (wired into `test` and `test:integration:live`) verifying byte-length `VARCHAR`/`CHAR` vs UTF-16 `NVARCHAR`/`NCHAR` lengths, `DATETIME2`/`TIME`/`DATETIMEOFFSET` fractional precision, native `VECTOR(n)` introspection, covered/filtered `@@index(..., include: [...], filter: "...")` round-tripping, schema-qualified (`@@schema`) tables/views/rollbacks, and preflight `THROW` checks.
 
 ### Fixed

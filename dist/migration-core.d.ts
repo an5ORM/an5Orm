@@ -115,7 +115,20 @@ export declare function migrationFileName(timestamp: string, attempt: number): s
 export interface MigrationCommandOptions {
     preview: boolean;
     skipSnapshot?: boolean;
+    yes?: boolean;
     rest: string[];
+}
+export type DestructiveStatementKind = 'DROP_TABLE' | 'DROP_VIEW' | 'DROP_COLUMN' | 'DROP_CONSTRAINT' | 'DROP_INDEX' | 'TRUNCATE_TABLE' | 'ALTER_COLUMN';
+export interface DestructiveSqlFinding {
+    kind: DestructiveStatementKind;
+    table?: string;
+    column?: string;
+    sql: string;
+    summary: string;
+}
+export interface MigrationDestructiveGroup {
+    file: string;
+    findings: DestructiveSqlFinding[];
 }
 export declare function parseSqlType(raw: string): string;
 export declare function formatDbColumnSqlType(column: DbColumn, provider?: Provider): string;
@@ -162,4 +175,15 @@ export declare function parseRollbackSelection(args: string[], applied: AppliedM
     label: string;
 };
 export declare function parseDiffCommandOptions(args: string[]): DiffCommandOptions;
+/**
+ * Inspects executable migration SQL and classifies potentially destructive DDL
+ * (`DROP`, `TRUNCATE`, `ALTER COLUMN` / `MODIFY COLUMN`) while ignoring comments
+ * and string literals.
+ */
+export declare function detectDestructiveSqlStatements(sql: string, _provider?: Provider): DestructiveSqlFinding[];
+/**
+ * Extracts unique non-reserved table names whose rows may be truncated or lost
+ * when applying destructive table/column statements.
+ */
+export declare function extractDestructiveBackupTables(findings: readonly DestructiveSqlFinding[]): string[];
 export declare function parseMigrationCommandOptions(args: string[]): MigrationCommandOptions;

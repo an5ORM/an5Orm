@@ -25,6 +25,7 @@ const field_types_1 = require("./generator/src/field-types");
 const dialect_1 = require("./generator/src/dialect");
 const provider_support_1 = require("./provider-support");
 const sqlite_snapshot_1 = require("./sqlite-snapshot");
+const data_snapshot_1 = require("./data-snapshot");
 const migration_core_1 = require("./migration-core");
 const rootDir = process.cwd();
 const { config, outputs } = (0, config_1.loadConfig)();
@@ -759,10 +760,28 @@ async function snapshotBeforeSqliteMutation(db, skipSnapshot) {
         console.log(`💾 Saved SQLite snapshot: ${snapshotRel}`);
     }
 }
+async function snapshotBeforeNonSqliteDestructiveMutation(db, action, migrations, tables, skipSnapshot) {
+    if (skipSnapshot || migrationProvider === 'sqlite' || tables.length === 0)
+        return;
+    const result = await (0, data_snapshot_1.snapshotMigrationTables)({
+        provider: migrationProvider,
+        action,
+        migrations,
+        tables,
+        queryRows: (sql) => db.$queryRawUnsafe(sql),
+        rootDir,
+    });
+    if (result) {
+        const truncatedNote = result.truncatedTables.length > 0
+            ? ` (truncated at row cap for: ${result.truncatedTables.join(', ')})`
+            : '';
+        console.log(`💾 Saved pre-mutation data backup (${result.tableCount} table(s), ${result.totalRows} row(s)): ${result.relativePath}${truncatedNote}`);
+    }
+}
 async function cmdApply(args = []) {
     const options = (0, migration_core_1.parseMigrationCommandOptions)(args);
     if (options.rest.length > 0)
-        throw new Error('Apply accepts only the --preview and --no-snapshot options.');
+        throw new Error('Apply accepts only --preview, --no-snapshot, and --yes options.');
     console.log(options.preview ? '\n👀 Previewing pending migrations...\n' : '\n🚀 Applying migrations...\n');
     if (listMigrationFiles().length === 0) {
         console.log('✅ No pending migrations.');
@@ -793,12 +812,37 @@ async function cmdApply(args = []) {
         });
         return;
     }
-    if (!options.skipSnapshot && migrationProvider === 'sqlite') {
-        const appliedBefore = await getAppliedMigrations(db);
-        verifyMigrationHistory(appliedBefore);
-        const appliedSet = new Set(appliedBefore.map(row => row.id));
-        const pendingFiles = listMigrationFiles().filter(file => !appliedSet.has(file));
-        if (pendingFiles.length > 0) {
+    const appliedBefore = await getAppliedMigrations(db);
+    verifyMigrationHistory(appliedBefore);
+    const appliedSet = new Set(appliedBefore.map(row => row.id));
+    const pendingFiles = listMigrationFiles().filter(file => !appliedSet.has(file));
+    if (pendingFiles.length > 0) {
+        const destructiveGroups = pendingFiles
+            .map(file => {
+            const sections = (0, migration_core_1.parseMigrationSections)(fs_1.default.readFileSync(migrationFilePath(file), 'utf8'));
+            const sql = [sections.preflight, sections.up].filter(Boolean).join('\n');
+            return {
+                file,
+                findings: (0, migration_core_1.detectDestructiveSqlStatements)(sql, migrationProvider),
+            };
+        })
+            .filter(group => group.findings.length > 0);
+        if (destructiveGroups.length > 0) {
+            const confirmed = await (0, data_snapshot_1.confirmDestructiveMigration)({
+                provider: migrationProvider,
+                action: 'apply',
+                groups: destructiveGroups,
+                yes: options.yes,
+            });
+            if (!confirmed) {
+                throw new Error('Aborted destructive migration apply.');
+            }
+            if (migrationProvider !== 'sqlite') {
+                const backupTables = (0, migration_core_1.extractDestructiveBackupTables)(destructiveGroups.flatMap(group => group.findings));
+                await snapshotBeforeNonSqliteDestructiveMutation(db, 'apply', destructiveGroups.map(group => group.file), backupTables, options.skipSnapshot);
+            }
+        }
+        if (!options.skipSnapshot && migrationProvider === 'sqlite') {
             await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
         }
     }
@@ -896,6 +940,35 @@ async function cmdRollback(args = []) {
     }
     if (options.preview)
         return;
+    const destructiveGroups = targets
+        .map(migration => {
+        try {
+            const downSql = readRollbackSql(migration);
+            return {
+                file: migration.id,
+                findings: (0, migration_core_1.detectDestructiveSqlStatements)(downSql, migrationProvider),
+            };
+        }
+        catch {
+            return { file: migration.id, findings: [] };
+        }
+    })
+        .filter(group => group.findings.length > 0);
+    if (destructiveGroups.length > 0) {
+        const confirmed = await (0, data_snapshot_1.confirmDestructiveMigration)({
+            provider: migrationProvider,
+            action: 'rollback',
+            groups: destructiveGroups,
+            yes: options.yes,
+        });
+        if (!confirmed) {
+            throw new Error('Aborted destructive migration rollback.');
+        }
+        if (migrationProvider !== 'sqlite') {
+            const backupTables = (0, migration_core_1.extractDestructiveBackupTables)(destructiveGroups.flatMap(group => group.findings));
+            await snapshotBeforeNonSqliteDestructiveMutation(db, 'rollback', destructiveGroups.map(group => group.file), backupTables, options.skipSnapshot);
+        }
+    }
     await snapshotBeforeSqliteMutation(db, options.skipSnapshot);
     await withSqliteForeignKeysSuspended(db, async (wasForeignKeysEnabled) => {
         for (const migration of targets) {
@@ -982,7 +1055,7 @@ async function main() {
     // Checked after the subcommand is known, so a typo gets the usage line instead of
     // a warning about the wrong database.
     if (!MIGRATION_COMMANDS.includes(command)) {
-        console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview] [--no-snapshot]|rollback [--preview] [--no-snapshot] [steps|--to file]|status]');
+        console.log('Usage: npx tsx migrate.ts [diff [--allow-destructive]|generate [--allow-destructive]|apply [--preview] [--no-snapshot] [--yes|-y]|rollback [--preview] [--no-snapshot] [--yes|-y] [steps|--to file]|status]');
         process.exitCode = 1;
         return;
     }

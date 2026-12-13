@@ -96,15 +96,17 @@ npx @an5/orm db:migrate diff
 # Generate new migration script
 npx @an5/orm db:migrate generate
 
-# Apply pending migrations (pass --no-snapshot to skip SQLite backup copy)
+# Apply pending migrations (pass --no-snapshot to skip backup, --yes/-y to skip confirmation)
 npx @an5/orm db:migrate apply
 npx @an5/orm db:migrate apply --preview
 npx @an5/orm db:migrate apply --no-snapshot
+npx @an5/orm db:migrate apply --yes
 
-# Rollback last migration (pass --no-snapshot to skip SQLite backup copy)
+# Rollback last migration (pass --no-snapshot to skip backup, --yes/-y to skip confirmation)
 npx @an5/orm db:migrate rollback
 npx @an5/orm db:migrate rollback --preview
 npx @an5/orm db:migrate rollback --no-snapshot
+npx @an5/orm db:migrate rollback --yes
 
 # View migration status
 npx @an5/orm db:migrate status
@@ -189,7 +191,12 @@ Generated destructive drop operations (`DROP COLUMN`, `DROP TABLE`, `DROP VIEW`,
 `DROP INDEX`, `DROP CONSTRAINT`) remain commented out by default; review generated
 SQL before applying, or pass `--allow-destructive` to `db:migrate diff` /
 `db:migrate generate` to emit executable `DROP` statements with risk warnings and
-explicit non-automatic rollback markers.
+explicit non-automatic rollback markers. Before executing destructive `apply` or
+`rollback` SQL (`DROP`, `TRUNCATE`, `ALTER COLUMN` / `MODIFY COLUMN`), `db:migrate`
+lists affected statements, prompts for confirmation in interactive terminals unless
+`--yes` / `-y` is passed, and — on non-SQLite providers (`mssql`, `postgres`, `mysql`)
+when `--no-snapshot` is omitted — saves bounded pre-mutation JSON row backups (up to
+1,000 rows per affected table, 5 newest files retained) in `.an5/snapshots/`.
 
 ## Runtime Database Usage (via `@an5/adapters`)
 
