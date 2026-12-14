@@ -239,6 +239,42 @@ async function main() {
 
     runMigrationCli(workspace, connectionString, 'rollback', '1');
     assert.strictEqual(await viewExists(database, viewName), false);
+
+    for (let i = 1; i <= 5; i++) {
+      await database.$executeRawUnsafe(
+        `INSERT INTO \`${tableName}\` (\`sku\`, \`label\`) VALUES (?, ?)`,
+        `sku-${i}`,
+        `my-row-${i}`,
+      );
+    }
+    const runMysqlSnapshot = (...args) =>
+      execFileSync(process.execPath, [
+        require.resolve('tsx/cli'),
+        path.join(__dirname, '..', 'snapshot.ts'),
+        ...args,
+      ], {
+        cwd: workspace,
+        env: { ...process.env, DATABASE_URL: connectionString },
+        encoding: 'utf8',
+        timeout: 90000,
+      });
+    assert.match(
+      runMysqlSnapshot('create', '--tables', tableName, '--page-size', '2'),
+      /Saved logical MySQL data snapshot \(1 table\(s\), 5 row\(s\)\)/,
+    );
+    assert.match(runMysqlSnapshot('list'), /data-dump-mysql\..+\.json/);
+    await database.$executeRawUnsafe(`DELETE FROM \`${tableName}\``);
+    await database.$executeRawUnsafe(
+      `INSERT INTO \`${tableName}\` (\`sku\`, \`label\`) VALUES ('sku-stale', 'stale')`,
+    );
+    assert.match(runMysqlSnapshot('restore', '--preview'), /Preview: would restore 1 MySQL table\(s\) \(5 row\(s\)\)/);
+    assert.match(runMysqlSnapshot('restore', '--yes'), /Restored 5 row\(s\) across 1 MySQL table\(s\)/);
+    const restoredMysqlRows = await database.$queryRawUnsafe(
+      `SELECT \`sku\`, \`label\` FROM \`${tableName}\` ORDER BY \`id\``,
+    );
+    assert.strictEqual(restoredMysqlRows.length, 5);
+    assert.strictEqual(restoredMysqlRows[0].sku, 'sku-1');
+    assert.strictEqual(restoredMysqlRows[4].label, 'my-row-5');
     const syncedAfterRollback1 = runMigrationCli(workspace, connectionString, 'diff');
     // Restore original schema to verify v1 is back in sync after rollback of v2.
     fs.writeFileSync(path.join(schemaDir, 'Probe.an5'), [

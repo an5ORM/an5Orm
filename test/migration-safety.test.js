@@ -18,9 +18,14 @@ const {
 } = require(path.join(distRoot, 'migration-core.js'));
 const {
   buildBoundedSelectSql,
+  buildPagedSelectSql,
   confirmDestructiveMigration,
+  decodeSnapshotValue,
   listDataSnapshots,
   readDataSnapshot,
+  resolveDataSnapshot,
+  restoreDataSnapshot,
+  snapshotDatabaseTables,
   snapshotMigrationTables,
 } = require(path.join(distRoot, 'data-snapshot.js'));
 
@@ -358,6 +363,281 @@ maybeLiveSqlite('CLI db:migrate apply --yes handles destructive SQLite migration
     assert.equal(fs.existsSync(snapDir), true);
     assert.equal(fs.readdirSync(snapDir).filter(f => f.endsWith('.bak')).length, snapshotsBefore + 1);
   } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('snapshotDatabaseTables paginates beyond bounded caps and restoreDataSnapshot enforces FK order, identity insert, and safety guards', async () => {
+  assert.equal(
+    buildPagedSelectSql('dbo.users', 'mssql', 50, 25),
+    'SELECT * FROM [dbo].[users] ORDER BY (SELECT NULL) OFFSET 50 ROWS FETCH NEXT 25 ROWS ONLY',
+  );
+  assert.equal(
+    buildPagedSelectSql('public.users', 'postgres', 0, 500),
+    'SELECT * FROM "public"."users" LIMIT 500 OFFSET 0',
+  );
+  assert.equal(
+    buildPagedSelectSql('users', 'mysql', 10, 20),
+    'SELECT * FROM `users` LIMIT 20 OFFSET 10',
+  );
+  assert.throws(() => buildPagedSelectSql('users', 'postgres', -1, 10), /non-negative integer/);
+  assert.throws(() => buildPagedSelectSql('users', 'postgres', 0, 0), /positive integer/);
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-logical-dump-restore-'));
+  try {
+    const allUsers = [
+      { id: 1, name: 'Alice', avatar: Buffer.from('img-a') },
+      { id: 2, name: 'Bob', avatar: null },
+    ];
+    const allOrders = [
+      { id: 10, userId: 1, total: 100 },
+      { id: 11, userId: 1, total: 200 },
+      { id: 12, userId: 2, total: 300 },
+      { id: 13, userId: 2, total: 400 },
+      { id: 14, userId: 2, total: 500 },
+    ];
+    const pagedQueries = [];
+
+    // 1. Unbounded paginated dump across multiple pages (5 rows at pageSize=2 => 3 pages, truncated=false).
+    const fullDump = await snapshotDatabaseTables({
+      provider: 'mssql',
+      tables: ['users', 'orders'],
+      rootDir: workDir,
+      pageSize: 2,
+      queryRows: async (sql) => {
+        pagedQueries.push(sql);
+        const match = sql.match(/OFFSET (\d+) ROWS FETCH NEXT (\d+) ROWS ONLY/);
+        const offset = Number(match[1]);
+        const limit = Number(match[2]);
+        const source = sql.includes('[orders]') ? allOrders : allUsers;
+        return source.slice(offset, offset + limit);
+      },
+    });
+    assert.equal(fullDump.tableCount, 2);
+    assert.equal(fullDump.totalRows, 7);
+    assert.deepEqual(fullDump.truncatedTables, []);
+    assert.ok(path.basename(fullDump.fullPath).startsWith('data-dump-mssql.'));
+    assert.equal(pagedQueries.filter(q => q.includes('[orders]')).length, 3);
+
+    const dumpParsed = readDataSnapshot(path.basename(fullDump.fullPath), workDir);
+    assert.equal(dumpParsed.action, 'dump');
+    assert.equal(dumpParsed.maxRowsPerTable, null);
+    assert.equal(dumpParsed.tables.orders.rows.length, 5);
+    assert.equal(dumpParsed.tables.orders.truncated, false);
+
+    // 2. Bounded multi-page dump detects exact-boundary overflow via 1-row probe.
+    const boundedDump = await snapshotDatabaseTables({
+      provider: 'postgres',
+      tables: ['orders'],
+      rootDir: workDir,
+      pageSize: 2,
+      maxRowsPerTable: 4,
+      queryRows: async (sql) => {
+        const match = sql.match(/LIMIT (\d+) OFFSET (\d+)/);
+        const limit = Number(match[1]);
+        const offset = Number(match[2]);
+        return allOrders.slice(offset, offset + limit);
+      },
+    });
+    assert.equal(boundedDump.totalRows, 4);
+    assert.deepEqual(boundedDump.truncatedTables, ['orders']);
+    assert.equal(listDataSnapshots(workDir, 'mssql').length, 1);
+    assert.equal(listDataSnapshots(workDir, 'postgres').length, 1);
+
+    // Cross-provider mismatch check
+    assert.throws(
+      () => resolveDataSnapshot('mysql', path.basename(fullDump.fullPath), workDir),
+      /targets SQL Server, not MySQL/,
+    );
+
+    // 3. Interactive abort leaves database untouched.
+    const abortCalls = [];
+    const aborted = await restoreDataSnapshot({
+      provider: 'mssql',
+      snapshotName: path.basename(fullDump.fullPath),
+      rootDir: workDir,
+      isInteractive: true,
+      prompt: async () => 'n',
+      log: () => undefined,
+      db: {
+        query: async () => { abortCalls.push('query'); return []; },
+        execute: async () => { abortCalls.push('execute'); return 0; },
+      },
+    });
+    assert.equal(aborted.aborted, true);
+    assert.deepEqual(abortCalls, []);
+
+    // 4. Dry-run preview summarizes without executing SQL.
+    const preview = await restoreDataSnapshot({
+      provider: 'mssql',
+      snapshotName: path.basename(fullDump.fullPath),
+      rootDir: workDir,
+      dryRun: true,
+      db: {
+        query: async () => { throw new Error('preview must not query db'); },
+        execute: async () => { throw new Error('preview must not execute db'); },
+      },
+    });
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.totalRows, 7);
+    assert.deepEqual(preview.tablesToRestore, ['users', 'orders']);
+
+    // 5. Mock MSSQL transactional restore: verifies pre-restore backup, FK ordering (orders deleted first,
+    // users inserted first), IDENTITY_INSERT ON/OFF, and base64 bytes decoding.
+    const statements = [];
+    const restoreResult = await restoreDataSnapshot({
+      provider: 'mssql',
+      snapshotName: path.basename(fullDump.fullPath),
+      rootDir: workDir,
+      yes: true,
+      log: () => undefined,
+      db: {
+        query: async (sql) => {
+          if (sql.includes('sys.foreign_keys')) {
+            return [{ constraintName: 'FK_orders_user', parentTable: 'orders', referencedTable: 'users' }];
+          }
+          if (sql.includes('sys.identity_columns')) {
+            return [{ count: sql.includes("'users'") ? 1 : 0 }];
+          }
+          if (sql.includes('SELECT * FROM [users]')) return [{ id: 99, name: 'Stale', avatar: null }];
+          if (sql.includes('SELECT * FROM [orders]')) return [];
+          return [];
+        },
+        execute: async (sql, ...params) => {
+          statements.push({ sql, params });
+          return 1;
+        },
+        withTransaction: async (fn) =>
+          fn({
+            query: async (sql) => {
+              if (sql.includes('sys.identity_columns')) {
+                return [{ count: sql.includes("'users'") ? 1 : 0 }];
+              }
+              return [];
+            },
+            execute: async (sql, ...params) => {
+              statements.push({ sql, params });
+              return 1;
+            },
+          }),
+      },
+    });
+
+    assert.equal(restoreResult.dryRun, false);
+    assert.equal(restoreResult.restoredRows, 7);
+    assert.ok(restoreResult.backupRelativePath);
+    assert.deepEqual(restoreResult.tablesToRestore, ['users', 'orders']);
+
+    const sqlOrder = statements.map(s => s.sql);
+    const deleteOrdersIdx = sqlOrder.indexOf('DELETE FROM [orders]');
+    const deleteUsersIdx = sqlOrder.indexOf('DELETE FROM [users]');
+    const idOnIdx = sqlOrder.indexOf('SET IDENTITY_INSERT [users] ON');
+    const idOffIdx = sqlOrder.indexOf('SET IDENTITY_INSERT [users] OFF');
+    const firstUserInsertIdx = sqlOrder.findIndex(s => s.startsWith('INSERT INTO [users] '));
+    const firstOrderInsertIdx = sqlOrder.findIndex(s => s.startsWith('INSERT INTO [orders] '));
+
+    assert.ok(deleteOrdersIdx >= 0 && deleteUsersIdx > deleteOrdersIdx, 'child table must be deleted before parent');
+    assert.ok(idOnIdx > deleteUsersIdx && firstUserInsertIdx > idOnIdx && idOffIdx > firstUserInsertIdx);
+    assert.ok(firstOrderInsertIdx > idOffIdx, 'parent rows must be inserted before child rows');
+    assert.ok(Buffer.isBuffer(statements[firstUserInsertIdx].params[2]));
+    assert.equal(statements[firstUserInsertIdx].params[2].toString('utf8'), 'img-a');
+
+    // JSON array/object decode helper check
+    assert.equal(decodeSnapshotValue({ nested: true }), '{"nested":true}');
+    assert.equal(decodeSnapshotValue([1, 2]), '[1,2]');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables with binary blobs atomically', async () => {
+  const SQLite = loadSqlite();
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-logical-restore-'));
+  const dbPath = path.join(workDir, 'test.sqlite');
+  const db = new SQLite(dbPath);
+  try {
+    db.pragma('foreign_keys = ON');
+    db.exec(`
+      CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL, badge BLOB);
+      CREATE TABLE members (id INTEGER PRIMARY KEY, teamId INTEGER NOT NULL REFERENCES teams(id), role TEXT NOT NULL);
+    `);
+    const insertTeam = db.prepare('INSERT INTO teams (id, name, badge) VALUES (?, ?, ?)');
+    const insertMember = db.prepare('INSERT INTO members (id, teamId, role) VALUES (?, ?, ?)');
+    for (let i = 1; i <= 3; i++) {
+      insertTeam.run(i, `Team ${i}`, Buffer.from(`badge-${i}`));
+      insertMember.run(i * 10, i, `role-${i}`);
+    }
+
+    const sqliteDb = {
+      query: async (sql, ...values) => {
+        const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
+        return db.prepare(sql).all(params);
+      },
+      execute: async (sql, ...values) => {
+        const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
+        return db.prepare(sql).run(params).changes ?? 0;
+      },
+      withTransaction: async (fn) => {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const out = await fn({
+            query: async (sql, ...values) => {
+              const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
+              return db.prepare(sql).all(params);
+            },
+            execute: async (sql, ...values) => {
+              const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
+              return db.prepare(sql).run(params).changes ?? 0;
+            },
+          });
+          db.exec('COMMIT');
+          return out;
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      },
+    };
+
+    // Export all rows using pageSize=2 to exercise multi-page SQLite queries.
+    const dump = await snapshotDatabaseTables({
+      provider: 'sqlite',
+      tables: ['teams', 'members'],
+      queryRows: (sql) => sqliteDb.query(sql),
+      rootDir: workDir,
+      pageSize: 2,
+    });
+    assert.equal(dump.totalRows, 6);
+
+    // Mutate database after dump.
+    db.exec('DELETE FROM members; DELETE FROM teams;');
+    insertTeam.run(99, 'Mutated', Buffer.from('x'));
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM teams').get().c, 1);
+
+    // Deliberately list parent before child in snapshot order verification isn't relied upon; FK order handles it.
+    const restored = await restoreDataSnapshot({
+      provider: 'sqlite',
+      db: sqliteDb,
+      snapshotName: path.basename(dump.fullPath),
+      rootDir: workDir,
+      yes: true,
+      log: () => undefined,
+    });
+    assert.equal(restored.restoredRows, 6);
+    assert.ok(restored.backupRelativePath);
+
+    const teamsAfter = db.prepare('SELECT id, name, badge FROM teams ORDER BY id').all();
+    assert.equal(teamsAfter.length, 3);
+    assert.equal(teamsAfter[0].name, 'Team 1');
+    assert.equal(Buffer.from(teamsAfter[0].badge).toString('utf8'), 'badge-1');
+    const membersAfter = db.prepare('SELECT id, teamId, role FROM members ORDER BY id').all();
+    assert.deepEqual(membersAfter, [
+      { id: 10, teamId: 1, role: 'role-1' },
+      { id: 20, teamId: 2, role: 'role-2' },
+      { id: 30, teamId: 3, role: 'role-3' },
+    ]);
+  } finally {
+    db.close();
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });

@@ -2,6 +2,8 @@ import { Provider } from './generator/src/field-types';
 import { MigrationDestructiveGroup } from './migration-core';
 export declare const DEFAULT_MAX_DATA_SNAPSHOTS = 5;
 export declare const DEFAULT_MAX_ROWS_PER_TABLE = 1000;
+export declare const DEFAULT_DUMP_PAGE_SIZE = 500;
+export type DataSnapshotAction = 'apply' | 'rollback' | 'dump' | 'restore';
 export interface MigrationDataSnapshotTable {
     table: string;
     rowCount: number;
@@ -13,10 +15,10 @@ export interface MigrationDataSnapshotTable {
 export interface MigrationDataSnapshot {
     version: 1;
     provider: Provider;
-    action: 'apply' | 'rollback';
+    action: DataSnapshotAction;
     createdAt: string;
     migrations: string[];
-    maxRowsPerTable: number;
+    maxRowsPerTable: number | null;
     tables: Record<string, MigrationDataSnapshotTable>;
 }
 export interface DataSnapshotEntry {
@@ -25,6 +27,11 @@ export interface DataSnapshotEntry {
     fullPath: string;
     sizeBytes: number;
     modifiedAt: string;
+    provider?: Provider | undefined;
+    action?: DataSnapshotAction | undefined;
+    tableCount?: number | undefined;
+    totalRows?: number | undefined;
+    truncatedTables?: string[] | undefined;
 }
 export interface SnapshotMigrationTablesOptions {
     provider: Provider;
@@ -43,6 +50,48 @@ export interface SnapshotMigrationTablesResult {
     totalRows: number;
     truncatedTables: string[];
 }
+export interface SnapshotDatabaseTablesOptions {
+    provider: Provider;
+    action?: 'dump' | 'restore' | undefined;
+    tables: readonly string[];
+    queryRows: (sql: string) => Promise<Record<string, unknown>[]>;
+    rootDir?: string | undefined;
+    pageSize?: number | undefined;
+    maxRowsPerTable?: number | null | undefined;
+    maxSnapshots?: number | undefined;
+}
+export interface DataRestoreDatabase {
+    query: <T = Record<string, unknown>>(sql: string, ...values: unknown[]) => Promise<readonly T[]>;
+    execute: (sql: string, ...values: unknown[]) => Promise<number>;
+    withTransaction?: (<T>(fn: (tx: DataRestoreDatabase) => Promise<T>) => Promise<T>) | undefined;
+    log?: ((message: string) => void) | undefined;
+}
+export interface RestoreDataSnapshotOptions {
+    provider: Provider;
+    db: DataRestoreDatabase;
+    snapshotName?: string | undefined;
+    rootDir?: string | undefined;
+    dryRun?: boolean | undefined;
+    skipSnapshot?: boolean | undefined;
+    yes?: boolean | undefined;
+    isInteractive?: boolean | undefined;
+    prompt?: ((question: string) => Promise<string>) | undefined;
+    maxSnapshots?: number | undefined;
+    pageSize?: number | undefined;
+    log?: ((message: string) => void) | undefined;
+}
+export interface RestoreDataSnapshotResult {
+    dryRun: boolean;
+    aborted?: boolean | undefined;
+    provider: Provider;
+    snapshot: DataSnapshotEntry;
+    tablesToRestore: string[];
+    skippedTables: string[];
+    truncatedTables: string[];
+    totalRows: number;
+    restoredRows: number;
+    backupRelativePath?: string | undefined;
+}
 export interface DestructiveConfirmationOptions {
     provider: Provider;
     action: 'apply' | 'rollback';
@@ -53,23 +102,56 @@ export interface DestructiveConfirmationOptions {
     log?: ((message: string) => void) | undefined;
 }
 /**
+ * Returns whether a filename follows an AN5 logical JSON snapshot naming convention.
+ */
+export declare function isDataSnapshotFileName(fileName: string): boolean;
+/**
  * Builds a dialect-specific bounded SELECT query (fetching maxRows + 1 rows so callers
  * can detect truncation without issuing an extra COUNT(*) query).
  */
 export declare function buildBoundedSelectSql(tableName: string, provider: Provider, maxRows?: number): string;
+/**
+ * Builds a dialect-specific paginated SELECT query for streaming/chunked logical table exports.
+ */
+export declare function buildPagedSelectSql(tableName: string, provider: Provider, offset: number, limit?: number): string;
+/**
+ * Decodes normalized JSON snapshot column values back into driver-ready SQL parameters.
+ */
+export declare function decodeSnapshotValue(value: unknown): unknown;
 /**
  * Exports a bounded JSON row-data backup for affected tables under `<rootDir>/.an5/snapshots/`
  * before running destructive migration statements on non-SQLite databases.
  */
 export declare function snapshotMigrationTables(options: SnapshotMigrationTablesOptions): Promise<SnapshotMigrationTablesResult | undefined>;
 /**
- * Lists saved `pre-migrate-*.json` backup files inside `<rootDir>/.an5/snapshots/`, newest first.
+ * Exports full (or caller-bounded) paginated logical JSON row dumps for database tables
+ * under `<rootDir>/.an5/snapshots/`. Unlike `snapshotMigrationTables`, passing no `maxRowsPerTable`
+ * streams every page via `buildPagedSelectSql` without truncating at the 1,000-row cap.
  */
-export declare function listDataSnapshots(rootDir?: string): DataSnapshotEntry[];
+export declare function snapshotDatabaseTables(options: SnapshotDatabaseTablesOptions): Promise<SnapshotMigrationTablesResult>;
 /**
- * Safely reads and validates a `pre-migrate-*.json` backup file by filename only (rejecting path traversal).
+ * Lists saved logical JSON snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
+ * When `provider` is passed, only snapshots belonging to that provider are returned.
+ */
+export declare function listDataSnapshots(rootDir?: string, provider?: Provider): DataSnapshotEntry[];
+/**
+ * Safely reads and validates a logical JSON snapshot file by filename only (rejecting path traversal).
  */
 export declare function readDataSnapshot(fileName: string, rootDir?: string): MigrationDataSnapshot;
+/**
+ * Resolves either a named `.json` snapshot inside `.an5/snapshots/` or the newest
+ * logical snapshot belonging to `provider`.
+ */
+export declare function resolveDataSnapshot(provider: Provider, snapshotName?: string, rootDir?: string): {
+    entry: DataSnapshotEntry;
+    snapshot: MigrationDataSnapshot;
+};
+/**
+ * Restores rows from a logical JSON snapshot back into the target database, ordering
+ * deletes child-first and inserts parent-first to satisfy foreign-key constraints, saving a
+ * pre-restore backup unless `skipSnapshot` is set, and executing inside a transaction when available.
+ */
+export declare function restoreDataSnapshot(options: RestoreDataSnapshotOptions): Promise<RestoreDataSnapshotResult>;
 /**
  * Warns and interactively confirms destructive `db:migrate` operations (`apply` / `rollback`)
  * before mutating the database, while allowing `--yes`/`-y` or non-interactive scripts to proceed.

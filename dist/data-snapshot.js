@@ -3,19 +3,27 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_MAX_ROWS_PER_TABLE = exports.DEFAULT_MAX_DATA_SNAPSHOTS = void 0;
+exports.DEFAULT_DUMP_PAGE_SIZE = exports.DEFAULT_MAX_ROWS_PER_TABLE = exports.DEFAULT_MAX_DATA_SNAPSHOTS = void 0;
+exports.isDataSnapshotFileName = isDataSnapshotFileName;
 exports.buildBoundedSelectSql = buildBoundedSelectSql;
+exports.buildPagedSelectSql = buildPagedSelectSql;
+exports.decodeSnapshotValue = decodeSnapshotValue;
 exports.snapshotMigrationTables = snapshotMigrationTables;
+exports.snapshotDatabaseTables = snapshotDatabaseTables;
 exports.listDataSnapshots = listDataSnapshots;
 exports.readDataSnapshot = readDataSnapshot;
+exports.resolveDataSnapshot = resolveDataSnapshot;
+exports.restoreDataSnapshot = restoreDataSnapshot;
 exports.confirmDestructiveMigration = confirmDestructiveMigration;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const promises_1 = __importDefault(require("readline/promises"));
+const cleanup_core_1 = require("./cleanup-core");
 const dialect_1 = require("./generator/src/dialect");
 const field_types_1 = require("./generator/src/field-types");
 exports.DEFAULT_MAX_DATA_SNAPSHOTS = 5;
 exports.DEFAULT_MAX_ROWS_PER_TABLE = 1000;
+exports.DEFAULT_DUMP_PAGE_SIZE = 500;
 function quoteQualifiedTableName(tableName, provider) {
     const dialect = (0, dialect_1.dialectFor)(provider);
     const parts = tableName
@@ -26,6 +34,34 @@ function quoteQualifiedTableName(tableName, provider) {
         return dialect.quote(parts[0] ?? tableName);
     }
     return parts.map(part => dialect.quote(part)).join('.');
+}
+function sqlStringLiteral(value) {
+    return `'${value.replace(/'/g, "''")}'`;
+}
+/**
+ * Returns whether a filename follows an AN5 logical JSON snapshot naming convention.
+ */
+function isDataSnapshotFileName(fileName) {
+    return (fileName.endsWith('.json') &&
+        (fileName.startsWith('pre-migrate-') ||
+            fileName.startsWith('data-dump-') ||
+            fileName.startsWith('pre-restore-')));
+}
+function snapshotGroupPrefix(fileName) {
+    if (fileName.startsWith('pre-migrate-'))
+        return 'pre-migrate-';
+    if (fileName.startsWith('pre-restore-'))
+        return 'pre-restore-';
+    if (fileName.startsWith('data-dump-'))
+        return 'data-dump-';
+    return '';
+}
+function extractSnapshotSortKey(fileName) {
+    const match = fileName.match(/(\d{4}-\d{2}-\d{2}T[\d-]+Z(?:-\d+)?)\.json$/);
+    if (match) {
+        return `${match[1]}:${fileName.slice(0, -5)}`;
+    }
+    return fileName.slice(0, -5);
 }
 /**
  * Builds a dialect-specific bounded SELECT query (fetching maxRows + 1 rows so callers
@@ -38,6 +74,22 @@ function buildBoundedSelectSql(tableName, provider, maxRows = exports.DEFAULT_MA
         return `SELECT TOP (${limit}) * FROM ${quoted}`;
     }
     return `SELECT * FROM ${quoted} LIMIT ${limit}`;
+}
+/**
+ * Builds a dialect-specific paginated SELECT query for streaming/chunked logical table exports.
+ */
+function buildPagedSelectSql(tableName, provider, offset, limit = exports.DEFAULT_DUMP_PAGE_SIZE) {
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+        throw new Error(`Invalid pagination offset (${offset}); expected a non-negative integer.`);
+    }
+    if (!Number.isSafeInteger(limit) || limit <= 0) {
+        throw new Error(`Invalid pagination limit (${limit}); expected a positive integer.`);
+    }
+    const quoted = quoteQualifiedTableName(tableName, provider);
+    if (provider === 'mssql') {
+        return `SELECT * FROM ${quoted} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY`;
+    }
+    return `SELECT * FROM ${quoted} LIMIT ${limit} OFFSET ${offset}`;
 }
 function normalizeSnapshotValue(value) {
     if (typeof value === 'bigint') {
@@ -64,18 +116,39 @@ function normalizeSnapshotValue(value) {
     }
     return value;
 }
+/**
+ * Decodes normalized JSON snapshot column values back into driver-ready SQL parameters.
+ */
+function decodeSnapshotValue(value) {
+    if (value === undefined || value === null) {
+        return null;
+    }
+    if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+        return Buffer.from(value);
+    }
+    if (value instanceof Date) {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return JSON.stringify(value);
+    }
+    if (typeof value === 'object') {
+        const record = value;
+        if (record.$type === 'bytes' && typeof record.base64 === 'string') {
+            return Buffer.from(record.base64, 'base64');
+        }
+        return JSON.stringify(value);
+    }
+    return value;
+}
 function serializeDataSnapshot(snapshot) {
     const normalized = normalizeSnapshotValue(snapshot);
     return `${JSON.stringify(normalized, null, 2)}\n`;
 }
-/**
- * Exports a bounded JSON row-data backup for affected tables under `<rootDir>/.an5/snapshots/`
- * before running destructive migration statements on non-SQLite databases.
- */
-async function snapshotMigrationTables(options) {
+function dedupeTables(tables) {
     const uniqueTables = [];
     const seen = new Set();
-    for (const table of options.tables) {
+    for (const table of tables) {
         const trimmed = table.trim();
         if (!trimmed)
             continue;
@@ -85,6 +158,43 @@ async function snapshotMigrationTables(options) {
         seen.add(key);
         uniqueTables.push(trimmed);
     }
+    return uniqueTables;
+}
+function writeSnapshotFileWithRetention(snapshot, prefix, rootDir, maxSnapshots) {
+    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
+    fs_1.default.mkdirSync(snapDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let snapPath = path_1.default.join(snapDir, `${prefix}${stamp}.json`);
+    let seq = 1;
+    while (fs_1.default.existsSync(snapPath)) {
+        snapPath = path_1.default.join(snapDir, `${prefix}${stamp}-${String(seq).padStart(2, '0')}.json`);
+        seq += 1;
+    }
+    fs_1.default.writeFileSync(snapPath, serializeDataSnapshot(snapshot), 'utf8');
+    const groupPrefix = snapshotGroupPrefix(path_1.default.basename(snapPath));
+    const existing = fs_1.default
+        .readdirSync(snapDir)
+        .filter(file => (groupPrefix ? file.startsWith(groupPrefix) : isDataSnapshotFileName(file)) && file.endsWith('.json'))
+        .sort((a, b) => extractSnapshotSortKey(b).localeCompare(extractSnapshotSortKey(a)));
+    for (const old of existing.slice(maxSnapshots)) {
+        try {
+            fs_1.default.unlinkSync(path_1.default.join(snapDir, old));
+        }
+        catch {
+            // Ignore cleanup errors for stale logical snapshot files.
+        }
+    }
+    return {
+        relativePath: path_1.default.relative(rootDir, snapPath),
+        fullPath: snapPath,
+    };
+}
+/**
+ * Exports a bounded JSON row-data backup for affected tables under `<rootDir>/.an5/snapshots/`
+ * before running destructive migration statements on non-SQLite databases.
+ */
+async function snapshotMigrationTables(options) {
+    const uniqueTables = dedupeTables(options.tables);
     if (uniqueTables.length === 0)
         return undefined;
     const rootDir = options.rootDir ?? process.cwd();
@@ -124,16 +234,6 @@ async function snapshotMigrationTables(options) {
             };
         }
     }
-    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
-    fs_1.default.mkdirSync(snapDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const prefix = `pre-migrate-${options.action}-${options.provider}.`;
-    let snapPath = path_1.default.join(snapDir, `${prefix}${stamp}.json`);
-    let seq = 1;
-    while (fs_1.default.existsSync(snapPath)) {
-        snapPath = path_1.default.join(snapDir, `${prefix}${stamp}-${String(seq).padStart(2, '0')}.json`);
-        seq += 1;
-    }
     const snapshot = {
         version: 1,
         provider: options.provider,
@@ -143,44 +243,156 @@ async function snapshotMigrationTables(options) {
         maxRowsPerTable,
         tables,
     };
-    fs_1.default.writeFileSync(snapPath, serializeDataSnapshot(snapshot), 'utf8');
-    const existing = fs_1.default
-        .readdirSync(snapDir)
-        .filter(file => file.startsWith('pre-migrate-') && file.endsWith('.json'))
-        .sort((a, b) => b.slice(0, -5).localeCompare(a.slice(0, -5)));
-    for (const old of existing.slice(maxSnapshots)) {
-        try {
-            fs_1.default.unlinkSync(path_1.default.join(snapDir, old));
-        }
-        catch {
-            // Ignore cleanup errors for stale pre-migration backups.
-        }
-    }
+    const written = writeSnapshotFileWithRetention(snapshot, `pre-migrate-${options.action}-${options.provider}.`, rootDir, maxSnapshots);
     return {
-        relativePath: path_1.default.relative(rootDir, snapPath),
-        fullPath: snapPath,
+        relativePath: written.relativePath,
+        fullPath: written.fullPath,
         tableCount: uniqueTables.length,
         totalRows,
         truncatedTables,
     };
 }
 /**
- * Lists saved `pre-migrate-*.json` backup files inside `<rootDir>/.an5/snapshots/`, newest first.
+ * Exports full (or caller-bounded) paginated logical JSON row dumps for database tables
+ * under `<rootDir>/.an5/snapshots/`. Unlike `snapshotMigrationTables`, passing no `maxRowsPerTable`
+ * streams every page via `buildPagedSelectSql` without truncating at the 1,000-row cap.
  */
-function listDataSnapshots(rootDir = process.cwd()) {
+async function snapshotDatabaseTables(options) {
+    const uniqueTables = dedupeTables(options.tables);
+    const rootDir = options.rootDir ?? process.cwd();
+    const action = options.action ?? 'dump';
+    const pageSize = options.pageSize && Number.isSafeInteger(options.pageSize) && options.pageSize > 0
+        ? options.pageSize
+        : exports.DEFAULT_DUMP_PAGE_SIZE;
+    const maxRowsPerTable = options.maxRowsPerTable && Number.isSafeInteger(options.maxRowsPerTable) && options.maxRowsPerTable > 0
+        ? options.maxRowsPerTable
+        : null;
+    const maxSnapshots = options.maxSnapshots && options.maxSnapshots > 0
+        ? options.maxSnapshots
+        : exports.DEFAULT_MAX_DATA_SNAPSHOTS;
+    const tables = {};
+    const truncatedTables = [];
+    let totalRows = 0;
+    for (const table of uniqueTables) {
+        const collected = [];
+        let offset = 0;
+        let truncated = false;
+        let tableError;
+        try {
+            while (true) {
+                const remaining = maxRowsPerTable !== null ? maxRowsPerTable - collected.length : undefined;
+                const requestLimit = remaining !== undefined
+                    ? Math.min(pageSize, remaining + 1)
+                    : pageSize;
+                const sql = buildPagedSelectSql(table, options.provider, offset, requestLimit);
+                const page = await options.queryRows(sql);
+                if (remaining !== undefined && page.length > remaining) {
+                    collected.push(...page.slice(0, remaining));
+                    truncated = true;
+                    truncatedTables.push(table);
+                    break;
+                }
+                collected.push(...page);
+                if (page.length < requestLimit) {
+                    break;
+                }
+                if (maxRowsPerTable !== null && collected.length >= maxRowsPerTable) {
+                    // Verify whether an extra row exists beyond the exact page boundary.
+                    const probe = await options.queryRows(buildPagedSelectSql(table, options.provider, offset + page.length, 1));
+                    if (probe.length > 0) {
+                        truncated = true;
+                        truncatedTables.push(table);
+                    }
+                    break;
+                }
+                offset += page.length;
+            }
+        }
+        catch (err) {
+            tableError = err instanceof Error ? err.message : String(err);
+        }
+        if (tableError !== undefined) {
+            tables[table] = {
+                table,
+                rowCount: 0,
+                truncated: false,
+                rows: [],
+                skipped: true,
+                error: tableError,
+            };
+            continue;
+        }
+        totalRows += collected.length;
+        tables[table] = {
+            table,
+            rowCount: collected.length,
+            truncated,
+            rows: collected,
+        };
+    }
+    const snapshot = {
+        version: 1,
+        provider: options.provider,
+        action,
+        createdAt: new Date().toISOString(),
+        migrations: [],
+        maxRowsPerTable,
+        tables,
+    };
+    const prefix = action === 'restore'
+        ? `pre-restore-${options.provider}.`
+        : `data-dump-${options.provider}.`;
+    const written = writeSnapshotFileWithRetention(snapshot, prefix, rootDir, maxSnapshots);
+    return {
+        relativePath: written.relativePath,
+        fullPath: written.fullPath,
+        tableCount: uniqueTables.length,
+        totalRows,
+        truncatedTables,
+    };
+}
+function summarizeSnapshotFile(fullPath) {
+    try {
+        const parsed = JSON.parse(fs_1.default.readFileSync(fullPath, 'utf8'));
+        if (!parsed || parsed.version !== 1 || typeof parsed.provider !== 'string' || !parsed.tables || typeof parsed.tables !== 'object') {
+            return undefined;
+        }
+        const entries = Object.values(parsed.tables);
+        const totalRows = entries.reduce((sum, table) => sum + (typeof table?.rowCount === 'number' ? table.rowCount : 0), 0);
+        const truncatedTables = entries.filter(table => table?.truncated).map(table => table.table);
+        return {
+            provider: parsed.provider,
+            action: (parsed.action ?? 'dump'),
+            tableCount: entries.length,
+            totalRows,
+            truncatedTables,
+        };
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Lists saved logical JSON snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
+ * When `provider` is passed, only snapshots belonging to that provider are returned.
+ */
+function listDataSnapshots(rootDir = process.cwd(), provider) {
     const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
     if (!fs_1.default.existsSync(snapDir) || !fs_1.default.statSync(snapDir).isDirectory()) {
         return [];
     }
     const names = fs_1.default
         .readdirSync(snapDir)
-        .filter(file => file.startsWith('pre-migrate-') && file.endsWith('.json'))
-        .sort((a, b) => b.slice(0, -5).localeCompare(a.slice(0, -5)));
+        .filter(isDataSnapshotFileName)
+        .sort((a, b) => extractSnapshotSortKey(b).localeCompare(extractSnapshotSortKey(a)));
     const entries = [];
     for (const fileName of names) {
         const fullPath = path_1.default.join(snapDir, fileName);
         const stat = fs_1.default.statSync(fullPath);
         if (!stat.isFile())
+            continue;
+        const summary = summarizeSnapshotFile(fullPath);
+        if (provider && summary?.provider !== provider)
             continue;
         entries.push({
             fileName,
@@ -188,12 +400,13 @@ function listDataSnapshots(rootDir = process.cwd()) {
             fullPath,
             sizeBytes: stat.size,
             modifiedAt: stat.mtime.toISOString(),
+            ...(summary ? summary : {}),
         });
     }
     return entries;
 }
 /**
- * Safely reads and validates a `pre-migrate-*.json` backup file by filename only (rejecting path traversal).
+ * Safely reads and validates a logical JSON snapshot file by filename only (rejecting path traversal).
  */
 function readDataSnapshot(fileName, rootDir = process.cwd()) {
     const trimmed = fileName.trim();
@@ -210,7 +423,219 @@ function readDataSnapshot(fileName, rootDir = process.cwd()) {
     if (!fs_1.default.existsSync(fullPath) || !fs_1.default.statSync(fullPath).isFile()) {
         throw new Error(`Data snapshot not found in .an5/snapshots: ${trimmed}`);
     }
-    return JSON.parse(fs_1.default.readFileSync(fullPath, 'utf8'));
+    const parsed = JSON.parse(fs_1.default.readFileSync(fullPath, 'utf8'));
+    if (!parsed || parsed.version !== 1 || typeof parsed.provider !== 'string' || !parsed.tables || typeof parsed.tables !== 'object') {
+        throw new Error(`Invalid AN5 logical data snapshot file: ${trimmed}`);
+    }
+    return parsed;
+}
+/**
+ * Resolves either a named `.json` snapshot inside `.an5/snapshots/` or the newest
+ * logical snapshot belonging to `provider`.
+ */
+function resolveDataSnapshot(provider, snapshotName, rootDir = process.cwd()) {
+    const providerLabel = field_types_1.PROVIDER_LABELS[provider] ?? provider;
+    const entries = listDataSnapshots(rootDir, provider);
+    if (snapshotName === undefined) {
+        const latest = entries[0];
+        if (!latest) {
+            throw new Error(`No logical data snapshots found for ${providerLabel} in .an5/snapshots.`);
+        }
+        return {
+            entry: latest,
+            snapshot: readDataSnapshot(latest.fileName, rootDir),
+        };
+    }
+    const parsed = readDataSnapshot(snapshotName, rootDir);
+    if (parsed.provider !== provider) {
+        const snapshotLabel = field_types_1.PROVIDER_LABELS[parsed.provider] ?? parsed.provider;
+        throw new Error(`Snapshot "${snapshotName.trim()}" targets ${snapshotLabel}, not ${providerLabel}.`);
+    }
+    const matched = entries.find(entry => entry.fileName === snapshotName.trim());
+    const fullPath = path_1.default.join(rootDir, '.an5', 'snapshots', snapshotName.trim());
+    const stat = fs_1.default.statSync(fullPath);
+    const entry = matched ?? {
+        fileName: snapshotName.trim(),
+        relativePath: path_1.default.relative(rootDir, fullPath),
+        fullPath,
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+        provider: parsed.provider,
+        action: parsed.action,
+        tableCount: Object.keys(parsed.tables).length,
+        totalRows: Object.values(parsed.tables).reduce((sum, table) => sum + table.rowCount, 0),
+        truncatedTables: Object.values(parsed.tables).filter(t => t.truncated).map(t => t.table),
+    };
+    return { entry, snapshot: parsed };
+}
+async function confirmLogicalRestore(options) {
+    const log = options.log ?? ((msg) => console.log(msg));
+    const providerLabel = field_types_1.PROVIDER_LABELS[options.provider] ?? options.provider;
+    log(`⚠️  Restoring ${options.snapshotName} on ${providerLabel} will replace all existing rows in ${options.tableCount} table(s).`);
+    if (options.truncatedTables.length > 0) {
+        log(`⚠️  Warning: snapshot tables marked truncated (${options.truncatedTables.join(', ')}) contain only a bounded subset of rows.`);
+    }
+    if (options.yes) {
+        log('✅ Proceeding with logical data restore (--yes).');
+        return true;
+    }
+    const interactive = options.isInteractive ?? Boolean(process.stdin?.isTTY && process.stdout?.isTTY);
+    if (!interactive) {
+        log('ℹ️ Non-interactive session detected; proceeding with logical restore (pass --yes / -y to acknowledge explicitly).');
+        return true;
+    }
+    const ask = options.prompt ?? defaultTerminalPrompt;
+    try {
+        const answer = await ask(`Replace rows in ${options.tableCount} ${providerLabel} table(s) from ${options.snapshotName}? Type "yes" or "y" to continue: `);
+        const normalized = answer.trim().toLowerCase();
+        return normalized === 'y' || normalized === 'yes';
+    }
+    catch {
+        return false;
+    }
+}
+async function tableHasIdentityColumnMssql(db, tableName) {
+    const rows = await db.query(`SELECT COUNT(*) AS count FROM sys.identity_columns WHERE object_id = OBJECT_ID(${sqlStringLiteral(tableName)})`);
+    return Number(rows[0]?.count ?? 0) > 0;
+}
+/**
+ * Restores rows from a logical JSON snapshot back into the target database, ordering
+ * deletes child-first and inserts parent-first to satisfy foreign-key constraints, saving a
+ * pre-restore backup unless `skipSnapshot` is set, and executing inside a transaction when available.
+ */
+async function restoreDataSnapshot(options) {
+    const rootDir = options.rootDir ?? process.cwd();
+    const log = options.log ?? options.db.log ?? (() => undefined);
+    const { entry, snapshot } = resolveDataSnapshot(options.provider, options.snapshotName, rootDir);
+    const tableEntries = Object.values(snapshot.tables);
+    const skippedTables = tableEntries.filter(t => t.skipped).map(t => t.table);
+    const activeTables = tableEntries.filter(t => !t.skipped);
+    const activeNames = activeTables.map(t => t.table);
+    const truncatedTables = activeTables.filter(t => t.truncated).map(t => t.table);
+    const totalRows = activeTables.reduce((sum, table) => sum + table.rows.length, 0);
+    if (options.dryRun) {
+        return {
+            dryRun: true,
+            provider: options.provider,
+            snapshot: entry,
+            tablesToRestore: activeNames,
+            skippedTables,
+            truncatedTables,
+            totalRows,
+            restoredRows: 0,
+        };
+    }
+    if (activeNames.length === 0) {
+        return {
+            dryRun: false,
+            provider: options.provider,
+            snapshot: entry,
+            tablesToRestore: [],
+            skippedTables,
+            truncatedTables: [],
+            totalRows: 0,
+            restoredRows: 0,
+        };
+    }
+    const confirmed = await confirmLogicalRestore({
+        provider: options.provider,
+        snapshotName: entry.fileName,
+        tableCount: activeNames.length,
+        truncatedTables,
+        yes: options.yes,
+        isInteractive: options.isInteractive,
+        prompt: options.prompt,
+        log,
+    });
+    if (!confirmed) {
+        return {
+            dryRun: false,
+            aborted: true,
+            provider: options.provider,
+            snapshot: entry,
+            tablesToRestore: activeNames,
+            skippedTables,
+            truncatedTables,
+            totalRows,
+            restoredRows: 0,
+        };
+    }
+    const cleanupDb = {
+        query: (sql) => options.db.query(sql),
+        execute: async (sql) => {
+            await options.db.execute(sql);
+        },
+        log,
+    };
+    const defaultSchema = await (0, cleanup_core_1.resolveDefaultSchema)(options.provider, cleanupDb);
+    const fkEdges = await (0, cleanup_core_1.listForeignKeyEdges)(options.provider, cleanupDb, activeNames);
+    const deleteOrder = (0, cleanup_core_1.orderTablesForDrop)(activeNames, fkEdges, defaultSchema);
+    const insertOrder = [...deleteOrder].reverse();
+    let backupRelativePath;
+    if (!options.skipSnapshot) {
+        const backup = await snapshotDatabaseTables({
+            provider: options.provider,
+            action: 'restore',
+            tables: activeNames,
+            queryRows: (sql) => options.db.query(sql),
+            rootDir,
+            pageSize: options.pageSize,
+            maxRowsPerTable: null,
+            maxSnapshots: options.maxSnapshots,
+        });
+        backupRelativePath = backup.relativePath;
+    }
+    const dialect = (0, dialect_1.dialectFor)(options.provider);
+    const tableMap = new Map(activeTables.map(item => [item.table, item]));
+    const runRestoreWork = async (txDb) => {
+        for (const tableName of deleteOrder) {
+            const quotedTable = quoteQualifiedTableName(tableName, options.provider);
+            await txDb.execute(`DELETE FROM ${quotedTable}`);
+        }
+        let restoredRows = 0;
+        for (const tableName of insertOrder) {
+            const tableSnap = tableMap.get(tableName);
+            if (!tableSnap || tableSnap.rows.length === 0)
+                continue;
+            const quotedTable = quoteQualifiedTableName(tableName, options.provider);
+            const useIdentityInsert = options.provider === 'mssql' && (await tableHasIdentityColumnMssql(txDb, tableName));
+            if (useIdentityInsert) {
+                await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} ON`);
+            }
+            try {
+                for (const row of tableSnap.rows) {
+                    const cols = Object.keys(row);
+                    if (cols.length === 0)
+                        continue;
+                    const quotedCols = cols.map(col => dialect.quote(col)).join(', ');
+                    const placeholders = cols.map((_, idx) => `@p_${idx}`).join(', ');
+                    const params = cols.map(col => decodeSnapshotValue(row[col]));
+                    await txDb.execute(`INSERT INTO ${quotedTable} (${quotedCols}) VALUES (${placeholders})`, ...params);
+                    restoredRows += 1;
+                }
+            }
+            finally {
+                if (useIdentityInsert) {
+                    await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} OFF`);
+                }
+            }
+        }
+        return restoredRows;
+    };
+    const restoredRows = options.db.withTransaction
+        ? await options.db.withTransaction(runRestoreWork)
+        : await runRestoreWork(options.db);
+    return {
+        dryRun: false,
+        provider: options.provider,
+        snapshot: entry,
+        tablesToRestore: insertOrder,
+        skippedTables,
+        truncatedTables,
+        totalRows,
+        restoredRows,
+        backupRelativePath,
+    };
 }
 async function defaultTerminalPrompt(question) {
     const rl = promises_1.default.createInterface({
@@ -242,7 +667,7 @@ async function confirmDestructiveMigration(options) {
         }
     }
     if (options.provider !== 'sqlite') {
-        log('💡 Note: File-based .an5/snapshots/*.bak backups apply only to SQLite; verify database backups (or inspect bounded JSON backups in .an5/snapshots/) before continuing.');
+        log('💡 Note: File-based .an5/snapshots/*.bak backups apply only to SQLite; use db:snapshot create / db:restore for full logical JSON backups.');
     }
     if (options.yes) {
         log(`✅ Proceeding with destructive migration ${options.action} (--yes).`);

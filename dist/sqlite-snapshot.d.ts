@@ -10,6 +10,10 @@ export interface SnapshotOptions {
     snapshotName?: string | undefined;
     preview: boolean;
     skipSnapshot: boolean;
+    yes?: boolean | undefined;
+    maxRows?: number | undefined;
+    pageSize?: number | undefined;
+    tables?: string[] | undefined;
 }
 export interface SqliteSnapshotEntry {
     fileName: string;

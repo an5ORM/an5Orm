@@ -282,6 +282,44 @@ async function main() {
     assert.deepStrictEqual(vectorRows.map((row) => row.id), ['u1', 'u2']);
     assert.ok(vectorRows.every((row) => typeof row.distance === 'number'));
 
+    // Logical paginated dump & FK-ordered restore test on live SQL Server
+    const snapshotWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-orm-snapshot-live-'));
+    try {
+      fs.writeFileSync(path.join(snapshotWorkspace, 'an5Orm.config.js'), 'module.exports = { schemaDir: "schema" };\n');
+      const runMssqlSnapshot = (...args) =>
+        execFileSync(process.execPath, [
+          require.resolve('tsx/cli'),
+          path.join(__dirname, '..', 'snapshot.ts'),
+          ...args,
+        ], {
+          cwd: snapshotWorkspace,
+          env: { ...process.env, DATABASE_URL: MSSQL_URL },
+          encoding: 'utf8',
+          timeout: 90000,
+        });
+
+      const snapCreate = runMssqlSnapshot('create', '--tables', `${userTable},${orderTable}`, '--page-size', '1');
+      assert.match(snapCreate, /Saved logical SQL Server data snapshot \(2 table\(s\), 6 row\(s\)\)/);
+      assert.match(runMssqlSnapshot('list'), /data-dump-mssql\..+\.json/);
+
+      await setup._executeRaw(`DELETE FROM ${orderTableSql}`);
+      await setup._executeRaw(`DELETE FROM ${userTableSql}`);
+      assert.match(
+        runMssqlSnapshot('restore', '--preview'),
+        /Preview: would restore 2 SQL Server table\(s\) \(6 row\(s\)\)/,
+      );
+      assert.match(
+        runMssqlSnapshot('restore', '--yes'),
+        /Restored 6 row\(s\) across 2 SQL Server table\(s\)/,
+      );
+      const usersRestored = await setup.$queryRawUnsafe(`SELECT [id] FROM ${userTableSql} ORDER BY [id]`);
+      const ordersRestored = await setup.$queryRawUnsafe(`SELECT [id] FROM ${orderTableSql} ORDER BY [id]`);
+      assert.deepStrictEqual(usersRestored.map((row) => row.id), ['u1', 'u2']);
+      assert.strictEqual(ordersRestored.length, 4);
+    } finally {
+      fs.rmSync(snapshotWorkspace, { recursive: true, force: true });
+    }
+
     const migrationWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-orm-migrate-live-'));
     const migrationsDir = path.join(migrationWorkspace, 'migrations');
     fs.mkdirSync(migrationsDir, { recursive: true });

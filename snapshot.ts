@@ -2,14 +2,22 @@ import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
 import { An5Adapter } from '@an5/adapters';
+import { listDatabaseObjects, type CleanupDatabase } from './cleanup-core';
+import {
+  listDataSnapshots,
+  restoreDataSnapshot,
+  snapshotDatabaseTables,
+  type DataRestoreDatabase,
+} from './data-snapshot';
 import { loadConfig, providerFromConfig, resolveConnectionString } from './generator/src/config';
-import { PROVIDER_LABELS } from './generator/src/field-types';
+import { PROVIDER_LABELS, type Provider } from './generator/src/field-types';
 import {
   listSqliteSnapshots,
   parseSnapshotOptions,
   resolveSqliteFilePath,
   restoreSqliteSnapshot,
   snapshotSqliteIfNeeded,
+  type SnapshotOptions,
 } from './sqlite-snapshot';
 
 const rootDir = process.cwd();
@@ -24,17 +32,168 @@ async function checkpointSqliteWalIfOpenable(connectionString: string): Promise<
   }
 }
 
+function adapterToRestoreDb(adapter: Pick<An5Adapter, '$queryRawUnsafe' | '$executeRawUnsafe' | '$transaction'>): DataRestoreDatabase {
+  return {
+    query: <T = Record<string, unknown>>(sql: string, ...values: unknown[]) =>
+      adapter.$queryRawUnsafe<T>(sql, ...values),
+    execute: (sql: string, ...values: unknown[]) => adapter.$executeRawUnsafe(sql, ...values),
+    withTransaction: (fn) =>
+      adapter.$transaction((tx) =>
+        fn({
+          query: <T = Record<string, unknown>>(sql: string, ...values: unknown[]) =>
+            tx.$queryRawUnsafe(sql, ...values) as Promise<readonly T[]>,
+          execute: (sql: string, ...values: unknown[]) => tx.$executeRawUnsafe(sql, ...values),
+        }),
+      ),
+    log: (msg: string) => console.log(msg),
+  };
+}
+
+async function runLogicalSnapshotCommand(
+  provider: Provider,
+  connectionString: string,
+  options: SnapshotOptions,
+): Promise<void> {
+  const providerLabel = PROVIDER_LABELS[provider] ?? provider;
+
+  if (options.action === 'list') {
+    const snapshots = listDataSnapshots(rootDir, provider);
+    if (snapshots.length === 0) {
+      console.log(`ℹ️  No logical data snapshots found for ${providerLabel} in .an5/snapshots.`);
+      return;
+    }
+    console.log(`💾 Logical data snapshots for ${providerLabel} (newest first):`);
+    snapshots.forEach((entry, index) => {
+      const marker = index === 0 ? ' (latest)' : '';
+      const metaParts: string[] = [];
+      if (entry.action) metaParts.push(entry.action);
+      if (typeof entry.tableCount === 'number' && typeof entry.totalRows === 'number') {
+        metaParts.push(`${entry.tableCount} table(s), ${entry.totalRows} row(s)`);
+      }
+      if (entry.truncatedTables && entry.truncatedTables.length > 0) {
+        metaParts.push(`truncated: ${entry.truncatedTables.join(', ')}`);
+      }
+      metaParts.push(`${entry.sizeBytes} bytes`, entry.modifiedAt);
+      console.log(`   - ${entry.fileName} (${metaParts.join(', ')})${marker}`);
+    });
+    return;
+  }
+
+  const adapter = new An5Adapter({ connectionString });
+  try {
+    await adapter.$connect();
+    const restoreDb = adapterToRestoreDb(adapter);
+
+    if (options.action === 'create') {
+      let targetTables = options.tables;
+      if (!targetTables || targetTables.length === 0) {
+        const cleanupDb: CleanupDatabase = {
+          query: <T = Record<string, unknown>>(sql: string) => adapter.$queryRawUnsafe<T>(sql),
+          execute: async (sql: string) => {
+            await adapter.$executeRawUnsafe(sql);
+          },
+          log: (msg: string) => console.log(msg),
+        };
+        const objects = await listDatabaseObjects(provider, cleanupDb);
+        targetTables = objects.tables;
+      }
+
+      if (targetTables.length === 0) {
+        console.log(`ℹ️  No user tables found in ${providerLabel} database; nothing to snapshot.`);
+        return;
+      }
+
+      const result = await snapshotDatabaseTables({
+        provider,
+        action: 'dump',
+        tables: targetTables,
+        queryRows: (sql) => adapter.$queryRawUnsafe<Record<string, unknown>>(sql),
+        rootDir,
+        pageSize: options.pageSize,
+        maxRowsPerTable: options.maxRows ?? null,
+      });
+
+      const truncatedNote = result.truncatedTables.length > 0
+        ? ` (truncated at --max-rows for: ${result.truncatedTables.join(', ')})`
+        : '';
+      console.log(
+        `💾 Saved logical ${providerLabel} data snapshot (${result.tableCount} table(s), ${result.totalRows} row(s)): ${result.relativePath}${truncatedNote}`,
+      );
+      return;
+    }
+
+    if (options.preview) {
+      const preview = await restoreDataSnapshot({
+        provider,
+        db: restoreDb,
+        snapshotName: options.snapshotName,
+        rootDir,
+        dryRun: true,
+        skipSnapshot: options.skipSnapshot,
+      });
+      console.log(
+        `🔍 Preview: would restore ${preview.tablesToRestore.length} ${providerLabel} table(s) (${preview.totalRows} row(s)) from ${preview.snapshot.relativePath}.`,
+      );
+      if (preview.tablesToRestore.length > 0) {
+        console.log(`   Tables: ${preview.tablesToRestore.join(', ')}`);
+      }
+      if (preview.skippedTables.length > 0) {
+        console.log(`   Skipped tables in snapshot (left untouched): ${preview.skippedTables.join(', ')}`);
+      }
+      if (preview.truncatedTables.length > 0) {
+        console.log(`   ⚠️  Snapshot contains truncated tables: ${preview.truncatedTables.join(', ')}`);
+      }
+      if (!options.skipSnapshot && preview.tablesToRestore.length > 0) {
+        console.log('   A pre-restore logical JSON backup would be saved before replacing table rows.');
+      }
+      console.log('✅ Dry-run preview complete (no rows modified).');
+      return;
+    }
+
+    const result = await restoreDataSnapshot({
+      provider,
+      db: restoreDb,
+      snapshotName: options.snapshotName,
+      rootDir,
+      dryRun: false,
+      skipSnapshot: options.skipSnapshot,
+      yes: options.yes,
+      pageSize: options.pageSize,
+    });
+    if (result.aborted) {
+      throw new Error(`Aborted logical data restore on ${providerLabel}.`);
+    }
+    if (result.backupRelativePath) {
+      console.log(`💾 Saved pre-restore logical ${providerLabel} backup: ${result.backupRelativePath}`);
+    }
+    console.log(
+      `✅ Restored ${result.restoredRows} row(s) across ${result.tablesToRestore.length} ${providerLabel} table(s) from ${result.snapshot.relativePath}.`,
+    );
+  } finally {
+    await adapter.$disconnect().catch(() => undefined);
+  }
+}
+
 async function run(): Promise<void> {
   const options = parseSnapshotOptions(process.argv.slice(2));
   const { config } = loadConfig();
   const provider = providerFromConfig(config, process.env);
+  if (provider === 'googlesheets') {
+    throw new Error('db:snapshot does not support Google Sheets.');
+  }
+  const connStr = resolveConnectionString(config, process.env, 'db:snapshot');
+
   if (provider !== 'sqlite') {
+    await runLogicalSnapshotCommand(provider, connStr, options);
+    return;
+  }
+
+  if (options.tables || options.maxRows !== undefined || options.pageSize !== undefined) {
     throw new Error(
-      `db:snapshot only supports file-backed SQLite databases (current provider: ${PROVIDER_LABELS[provider]}).`,
+      'Options --tables, --page-size, and --max-rows apply only to logical JSON snapshots on non-SQLite databases.',
     );
   }
 
-  const connStr = resolveConnectionString(config, process.env, 'db:snapshot');
   const dbPath = resolveSqliteFilePath(connStr, rootDir);
   if (!dbPath) {
     throw new Error('db:snapshot does not support in-memory SQLite databases (:memory:).');

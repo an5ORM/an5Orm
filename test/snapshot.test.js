@@ -71,11 +71,39 @@ test('parseSnapshotOptions handles list/create/restore, default action, flags, a
 
   assert.throws(() => parseSnapshotOptions(['list', '--preview']), /only supported for snapshot restore/);
   assert.throws(() => parseSnapshotOptions(['create', '--no-snapshot']), /only supported for snapshot restore/);
+  assert.throws(() => parseSnapshotOptions(['list', '--yes']), /only supported for snapshot restore/);
+  assert.throws(() => parseSnapshotOptions(['restore', '--max-rows', '10']), /only supported for snapshot create/);
+  assert.throws(() => parseSnapshotOptions(['list', '--tables', 'users']), /only supported for snapshot create/);
+  assert.throws(() => parseSnapshotOptions(['create', '--page-size', '0']), /positive integer/);
+  assert.throws(() => parseSnapshotOptions(['create', '--tables', ',']), /at least one table/);
   assert.throws(() => parseSnapshotOptions(['list', 'extra']), /Unexpected argument "extra"/);
   assert.throws(() => parseSnapshotOptions(['restore', '--unknown']), /Unknown option "--unknown"/);
   assert.throws(
     () => parseSnapshotOptions(['restore', 'a.bak', 'b.bak']),
     /at most one snapshot filename/,
+  );
+
+  assert.deepEqual(
+    parseSnapshotOptions(['create', '--tables', 'users,orders', '--page-size=250', '--max-rows', '5000']),
+    {
+      action: 'create',
+      snapshotName: undefined,
+      preview: false,
+      skipSnapshot: false,
+      maxRows: 5000,
+      pageSize: 250,
+      tables: ['users', 'orders'],
+    },
+  );
+  assert.deepEqual(
+    parseSnapshotOptions(['pre-migrate-apply-postgres.2026.json', '--yes'], 'restore'),
+    {
+      action: 'restore',
+      snapshotName: 'pre-migrate-apply-postgres.2026.json',
+      preview: false,
+      skipSnapshot: false,
+      yes: true,
+    },
   );
 });
 
@@ -256,14 +284,31 @@ maybeSqlite('CLI db:snapshot and db:restore checkpoint WAL, list, preview, and r
     const snapshotsAfterRestore = listSqliteSnapshots(`sqlite:${dbPath}`, workDir);
     assert.equal(snapshotsAfterRestore.length, 2);
 
-    // Non-SQLite provider is refused clearly.
+    // Non-SQLite providers list logical JSON snapshots cleanly instead of failing.
     const pg = spawnSync(process.execPath, [CLI_PATH, 'db:snapshot', 'list'], {
       cwd: workDir,
       encoding: 'utf8',
       env: { ...cleanEnv, DATABASE_URL: 'postgres://user:pass@localhost:5432/app' },
     });
-    assert.notEqual(pg.status, 0);
-    assert.match(`${pg.stdout}\n${pg.stderr}`, /only supports file-backed SQLite databases/);
+    assert.equal(pg.status, 0);
+    assert.match(`${pg.stdout}\n${pg.stderr}`, /No logical data snapshots found for PostgreSQL/);
+
+    // SQLite rejects logical-dump-only flags explicitly, and Google Sheets is refused.
+    const sqliteFlags = spawnSync(process.execPath, [CLI_PATH, 'db:snapshot', 'create', '--tables', 'items'], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: cleanEnv,
+    });
+    assert.notEqual(sqliteFlags.status, 0);
+    assert.match(`${sqliteFlags.stdout}\n${sqliteFlags.stderr}`, /apply only to logical JSON snapshots/);
+
+    const sheets = spawnSync(process.execPath, [CLI_PATH, 'db:snapshot', 'list'], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...cleanEnv, DATABASE_URL: 'googlesheets://1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms' },
+    });
+    assert.notEqual(sheets.status, 0);
+    assert.match(`${sheets.stdout}\n${sheets.stderr}`, /does not support Google Sheets/);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

@@ -13,6 +13,29 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const SQLITE_SUFFIXES = ['.sqlite', '.sqlite3', '.db'];
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'];
+function parsePositiveIntOption(optionName, rawValue) {
+    if (!rawValue || !/^\d+$/.test(rawValue)) {
+        throw new Error(`Option "${optionName}" requires a positive integer value.`);
+    }
+    const parsed = Number.parseInt(rawValue, 10);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        throw new Error(`Option "${optionName}" requires a positive integer value.`);
+    }
+    return parsed;
+}
+function parseTablesOption(rawValue) {
+    if (!rawValue) {
+        throw new Error('Option "--tables" requires a comma-separated list of table names.');
+    }
+    const parsed = rawValue
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+    if (parsed.length === 0) {
+        throw new Error('Option "--tables" requires at least one table name.');
+    }
+    return parsed;
+}
 /**
  * Parses CLI arguments for `db:snapshot` (`list`, `create`, `restore`) and `db:restore`.
  */
@@ -26,8 +49,13 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
     }
     let preview = false;
     let skipSnapshot = false;
+    let yes = false;
+    let maxRows;
+    let pageSize;
+    let tables;
     let snapshotName;
-    for (const arg of args) {
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
         if (arg === '--preview' || arg === '--dry-run') {
             if (action !== 'restore') {
                 throw new Error(`Option "${arg}" is only supported for snapshot restore.`);
@@ -40,6 +68,38 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
                 throw new Error(`Option "${arg}" is only supported for snapshot restore.`);
             }
             skipSnapshot = true;
+            continue;
+        }
+        if (arg === '--yes' || arg === '-y') {
+            if (action !== 'restore') {
+                throw new Error(`Option "${arg}" is only supported for snapshot restore.`);
+            }
+            yes = true;
+            continue;
+        }
+        if (arg === '--max-rows' || arg.startsWith('--max-rows=')) {
+            if (action !== 'create') {
+                throw new Error('Option "--max-rows" is only supported for snapshot create.');
+            }
+            const value = arg.startsWith('--max-rows=') ? arg.slice('--max-rows='.length) : args[++i];
+            maxRows = parsePositiveIntOption('--max-rows', value);
+            continue;
+        }
+        if (arg === '--page-size' || arg.startsWith('--page-size=')) {
+            if (action !== 'create') {
+                throw new Error('Option "--page-size" is only supported for snapshot create.');
+            }
+            const value = arg.startsWith('--page-size=') ? arg.slice('--page-size='.length) : args[++i];
+            pageSize = parsePositiveIntOption('--page-size', value);
+            continue;
+        }
+        if (arg === '--tables' || arg.startsWith('--tables=')) {
+            if (action !== 'create') {
+                throw new Error('Option "--tables" is only supported for snapshot create.');
+            }
+            const value = arg.startsWith('--tables=') ? arg.slice('--tables='.length) : args[++i];
+            const nextTables = parseTablesOption(value);
+            tables = tables ? [...tables, ...nextTables] : nextTables;
             continue;
         }
         if (arg.startsWith('-')) {
@@ -58,6 +118,10 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
         snapshotName,
         preview,
         skipSnapshot,
+        ...(yes ? { yes: true } : {}),
+        ...(maxRows !== undefined ? { maxRows } : {}),
+        ...(pageSize !== undefined ? { pageSize } : {}),
+        ...(tables !== undefined ? { tables } : {}),
     };
 }
 /**

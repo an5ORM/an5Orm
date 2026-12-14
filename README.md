@@ -121,11 +121,12 @@ npx @an5/orm db:cleanup --no-snapshot
 # Preview cleanup DDL without modifying the database
 npx @an5/orm db:cleanup --preview
 
-# Manage and safely restore SQLite snapshots in .an5/snapshots/
+# Manage and safely restore SQLite (.bak) or non-SQLite logical JSON snapshots in .an5/snapshots/
 npx @an5/orm db:snapshot list
 npx @an5/orm db:snapshot create
+npx @an5/orm db:snapshot create --tables users,orders --page-size 500
 npx @an5/orm db:restore --preview
-npx @an5/orm db:restore
+npx @an5/orm db:restore --yes
 ```
 
 You can also add these commands to your project's `package.json` scripts:
