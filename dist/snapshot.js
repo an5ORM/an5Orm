@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.adapterToRestoreDb = adapterToRestoreDb;
 require("dotenv/config");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
@@ -23,13 +24,22 @@ async function checkpointSqliteWalIfOpenable(connectionString) {
         await adapter.$disconnect().catch(() => undefined);
     }
 }
+function toParamRecord(values) {
+    if (values.length === 0)
+        return undefined;
+    const params = {};
+    values.forEach((value, index) => {
+        params[`p_${index}`] = value;
+    });
+    return params;
+}
 function adapterToRestoreDb(adapter) {
     return {
         query: (sql, ...values) => adapter.$queryRawUnsafe(sql, ...values),
         execute: (sql, ...values) => adapter.$executeRawUnsafe(sql, ...values),
         withTransaction: (fn) => adapter.$transaction((tx) => fn({
-            query: (sql, ...values) => tx.$queryRawUnsafe(sql, ...values),
-            execute: (sql, ...values) => tx.$executeRawUnsafe(sql, ...values),
+            query: (sql, ...values) => tx.exec(sql, toParamRecord(values)),
+            execute: (sql, ...values) => tx._executeRaw(sql, toParamRecord(values)),
         })),
         log: (msg) => console.log(msg),
     };
@@ -215,12 +225,14 @@ async function run() {
     }
     console.log(`✅ Restored SQLite database ${result.targetRelativePath} from ${result.snapshot.relativePath}.`);
 }
-run()
-    .then(() => {
-    process.exit(0);
-})
-    .catch((err) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`❌ Snapshot command failed: ${msg}`);
-    process.exit(1);
-});
+if (require.main === module) {
+    run()
+        .then(() => {
+        process.exit(0);
+    })
+        .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Snapshot command failed: ${msg}`);
+        process.exit(1);
+    });
+}

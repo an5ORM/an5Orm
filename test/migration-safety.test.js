@@ -552,9 +552,12 @@ test('snapshotDatabaseTables paginates beyond bounded caps and restoreDataSnapsh
 
 maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables with binary blobs atomically', async () => {
   const SQLite = loadSqlite();
+  const { An5Adapter } = require('@an5/adapters');
+  const { adapterToRestoreDb } = require(path.join(distRoot, 'snapshot.js'));
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-logical-restore-'));
   const dbPath = path.join(workDir, 'test.sqlite');
   const db = new SQLite(dbPath);
+  const adapter = new An5Adapter({ connectionString: `sqlite:${dbPath}` });
   try {
     db.pragma('foreign_keys = ON');
     db.exec(`
@@ -567,37 +570,11 @@ maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables w
       insertTeam.run(i, `Team ${i}`, Buffer.from(`badge-${i}`));
       insertMember.run(i * 10, i, `role-${i}`);
     }
+    db.close();
 
-    const sqliteDb = {
-      query: async (sql, ...values) => {
-        const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
-        return db.prepare(sql).all(params);
-      },
-      execute: async (sql, ...values) => {
-        const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
-        return db.prepare(sql).run(params).changes ?? 0;
-      },
-      withTransaction: async (fn) => {
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const out = await fn({
-            query: async (sql, ...values) => {
-              const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
-              return db.prepare(sql).all(params);
-            },
-            execute: async (sql, ...values) => {
-              const params = Object.fromEntries(values.map((v, idx) => [`p_${idx}`, v]));
-              return db.prepare(sql).run(params).changes ?? 0;
-            },
-          });
-          db.exec('COMMIT');
-          return out;
-        } catch (err) {
-          db.exec('ROLLBACK');
-          throw err;
-        }
-      },
-    };
+    await adapter.$connect();
+    await adapter.$executeRawUnsafe('PRAGMA foreign_keys = ON');
+    const sqliteDb = adapterToRestoreDb(adapter);
 
     // Export all rows using pageSize=2 to exercise multi-page SQLite queries.
     const dump = await snapshotDatabaseTables({
@@ -610,11 +587,13 @@ maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables w
     assert.equal(dump.totalRows, 6);
 
     // Mutate database after dump.
-    db.exec('DELETE FROM members; DELETE FROM teams;');
-    insertTeam.run(99, 'Mutated', Buffer.from('x'));
-    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM teams').get().c, 1);
+    await adapter.$executeRawUnsafe('DELETE FROM members');
+    await adapter.$executeRawUnsafe('DELETE FROM teams');
+    await adapter.$executeRawUnsafe('INSERT INTO teams (id, name, badge) VALUES (@p_0, @p_1, @p_2)', 99, 'Mutated', Buffer.from('x'));
+    const mutatedCount = await adapter.$queryRawUnsafe('SELECT COUNT(*) AS c FROM teams');
+    assert.equal(Number(mutatedCount[0].c), 1);
 
-    // Deliberately list parent before child in snapshot order verification isn't relied upon; FK order handles it.
+    // Restores through An5Adapter.$transaction (tx.exec / tx._executeRaw) in FK-safe order.
     const restored = await restoreDataSnapshot({
       provider: 'sqlite',
       db: sqliteDb,
@@ -626,18 +605,19 @@ maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables w
     assert.equal(restored.restoredRows, 6);
     assert.ok(restored.backupRelativePath);
 
-    const teamsAfter = db.prepare('SELECT id, name, badge FROM teams ORDER BY id').all();
+    const teamsAfter = await adapter.$queryRawUnsafe('SELECT id, name, badge FROM teams ORDER BY id');
     assert.equal(teamsAfter.length, 3);
     assert.equal(teamsAfter[0].name, 'Team 1');
     assert.equal(Buffer.from(teamsAfter[0].badge).toString('utf8'), 'badge-1');
-    const membersAfter = db.prepare('SELECT id, teamId, role FROM members ORDER BY id').all();
+    const membersAfter = await adapter.$queryRawUnsafe('SELECT id, teamId, role FROM members ORDER BY id');
     assert.deepEqual(membersAfter, [
       { id: 10, teamId: 1, role: 'role-1' },
       { id: 20, teamId: 2, role: 'role-2' },
       { id: 30, teamId: 3, role: 'role-3' },
     ]);
   } finally {
-    db.close();
+    await adapter.$disconnect().catch(() => {});
+    try { db.close(); } catch {}
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
