@@ -1128,6 +1128,7 @@ model User {
   assertIncludes(clientGo, 'func NormalizeMssqlDsn(connStr string) string');
   assertIncludes(clientGo, 'func NormalizePostgresDsn(connStr string) string');
   assertIncludes(clientGo, 'func NormalizeSqliteDsn(connStr string) string');
+  assertIncludes(clientGo, 'return fmt.Sprintf("@p%d", n)');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

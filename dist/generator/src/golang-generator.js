@@ -863,10 +863,13 @@ func (c *TableClient[T]) quoteTable() string {
 \treturn c.quoteTableName(c.TableName)
 }
 
-// ph returns a positional placeholder - ? for MSSQL, $N for Postgres.
+// ph returns a positional placeholder - $N for Postgres, @pN for MSSQL, ? for SQLite.
 func (c *TableClient[T]) ph(n int) string {
 \tif c.Dialect == DialectPostgres {
 \t\treturn fmt.Sprintf("$%d", n)
+\t}
+\tif c.Dialect == DialectMssql {
+\t\treturn fmt.Sprintf("@p%d", n)
 \t}
 \treturn "?"
 }
