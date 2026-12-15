@@ -1026,6 +1026,15 @@ model Post {
   assertIncludes(typesCs, 'public class ListRelationFilter<T> : IListRelationFilter');
   assertIncludes(typesCs, 'public class RelationFilter<T> : IRelationFilter');
   assertIncludes(typesCs, 'public class BoolFilter\n    {\n        public new bool? Equals { get; set; }\n        public bool? Not { get; set; }\n    }');
+
+  const dbCtxCs = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
+  assertIncludes(dbCtxCs, 'public static string NormalizePostgres(string connectionString)');
+  assertIncludes(dbCtxCs, 'public static string NormalizeMssql(string connectionString)');
+  assertIncludes(dbCtxCs, 'new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString))');
+  assertIncludes(dbCtxCs, 'new Microsoft.Data.SqlClient.SqlConnection(NormalizeMssql(connectionString))');
+  assertIncludes(dbCtxCs, 'INSERT INTO {quotedTable}');
+  assertIncludes(dbCtxCs, 'UPDATE {quotedTable} SET');
+  assertIncludes(dbCtxCs, 'DELETE FROM {quotedTable} WHERE {quotedIdCol} = @id');
   assertIncludes(typesCs, 'public ListRelationFilter<PostWhereInput> Posts { get; set; }');
   assertIncludes(typesCs, 'public RelationFilter<AuthorWhereInput> Author { get; set; }');
   assertIncludes(typesCs, 'public class AuthorCountAggregateFilter');

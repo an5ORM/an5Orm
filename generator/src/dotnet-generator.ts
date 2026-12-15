@@ -502,13 +502,202 @@ namespace An5Orm
             return "Data Source=" + cs;
         }
 
+        private static string QuoteConnValue(string value)
+        {
+            if (value == null) return "";
+            if (value.Contains(";") || value.Contains("'") || value.Contains("\\"") || value.StartsWith(" ") || value.EndsWith(" "))
+                return "\\"" + value.Replace("\\"", "\\"\\"") + "\\"";
+            return value;
+        }
+
+        /// <summary>
+        /// Converts a <c>postgres://</c> or <c>postgresql://</c> URI into an Npgsql
+        /// keyword/value connection string while passing ADO.NET strings through.
+        /// </summary>
+        public static string NormalizePostgres(string connectionString)
+        {
+            var cs = (connectionString ?? "").Trim();
+            if (!(cs.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase)
+                || cs.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase)))
+                return cs;
+
+            var uri = new Uri(cs);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(uri.Host))
+                parts.Add($"Host={QuoteConnValue(uri.Host)}");
+            if (!uri.IsDefaultPort && uri.Port > 0)
+                parts.Add($"Port={uri.Port}");
+
+            var db = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+            if (!string.IsNullOrEmpty(db))
+                parts.Add($"Database={QuoteConnValue(db)}");
+
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                var colon = uri.UserInfo.IndexOf(':');
+                if (colon >= 0)
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo.Substring(0, colon));
+                    var pass = Uri.UnescapeDataString(uri.UserInfo.Substring(colon + 1));
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"Username={QuoteConnValue(user)}");
+                    parts.Add($"Password={QuoteConnValue(pass)}");
+                }
+                else
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo);
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"Username={QuoteConnValue(user)}");
+                }
+            }
+
+            if (!string.IsNullOrEmpty(uri.Query))
+            {
+                foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    var rawKey = eq >= 0 ? pair.Substring(0, eq) : pair;
+                    var rawVal = eq >= 0 ? pair.Substring(eq + 1) : "";
+                    var key = Uri.UnescapeDataString(rawKey.Replace('+', ' ')).Trim().ToLowerInvariant();
+                    var val = Uri.UnescapeDataString(rawVal.Replace('+', ' ')).Trim();
+                    if (key == "sslmode" && val.Length > 0)
+                        parts.Add($"SSL Mode={QuoteConnValue(val)}");
+                    else if ((key == "schema" || key == "search_path") && val.Length > 0)
+                        parts.Add($"Search Path={QuoteConnValue(val)}");
+                    else if (key == "options")
+                    {
+                        var marker = "-c search_path=";
+                        var idx = val.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
+                        {
+                            var rest = val.Substring(idx + marker.Length).Trim();
+                            var end = rest.IndexOf(' ');
+                            var schema = end >= 0 ? rest.Substring(0, end) : rest;
+                            if (schema.Length > 0) parts.Add($"Search Path={QuoteConnValue(schema)}");
+                        }
+                    }
+                    else if ((key == "connect_timeout" || key == "timeout") && val.Length > 0)
+                        parts.Add($"Timeout={QuoteConnValue(val)}");
+                    else if (key == "application_name" && val.Length > 0)
+                        parts.Add($"Application Name={QuoteConnValue(val)}");
+                }
+            }
+
+            return string.Join(";", parts);
+        }
+
+        private static string MapMssqlKey(string rawKey)
+        {
+            switch ((rawKey ?? "").Trim().ToLowerInvariant())
+            {
+                case "database":
+                case "dbname":
+                    return "Database";
+                case "user":
+                case "username":
+                case "uid":
+                    return "User Id";
+                case "password":
+                case "pwd":
+                    return "Password";
+                case "encrypt":
+                    return "Encrypt";
+                case "trustservercertificate":
+                    return "TrustServerCertificate";
+                case "connecttimeout":
+                case "connectiontimeout":
+                case "connect_timeout":
+                    return "Connect Timeout";
+                default:
+                    return (rawKey ?? "").Trim();
+            }
+        }
+
+        private static string FormatMssqlServer(string host, int? port)
+        {
+            if (string.IsNullOrWhiteSpace(host)) return "";
+            if (port.HasValue && port.Value > 0) return $"{host},{port.Value}";
+            var colon = host.LastIndexOf(':');
+            if (colon > 0 && !host.EndsWith("]") && int.TryParse(host.Substring(colon + 1), out var parsedPort))
+                return $"{host.Substring(0, colon)},{parsedPort}";
+            return host;
+        }
+
+        /// <summary>
+        /// Converts AN5 <c>sqlserver://</c> or <c>mssql://</c> connection URIs into an ADO.NET SqlClient string.
+        /// </summary>
+        public static string NormalizeMssql(string connectionString)
+        {
+            var cs = (connectionString ?? "").Trim();
+            string rest;
+            if (cs.StartsWith("sqlserver://", StringComparison.OrdinalIgnoreCase))
+                rest = cs.Substring("sqlserver://".Length);
+            else if (cs.StartsWith("mssql://", StringComparison.OrdinalIgnoreCase))
+                rest = cs.Substring("mssql://".Length);
+            else
+                return cs;
+
+            var parts = new List<string>();
+            if (rest.Contains(";"))
+            {
+                var segments = rest.Split(';', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Length > 0 && !segments[0].Contains("="))
+                {
+                    var server = FormatMssqlServer(segments[0].Trim(), null);
+                    if (!string.IsNullOrEmpty(server)) parts.Add($"Server={QuoteConnValue(server)}");
+                    for (int i = 1; i < segments.Length; i++)
+                    {
+                        var seg = segments[i];
+                        var eq = seg.IndexOf('=');
+                        if (eq <= 0) continue;
+                        var key = MapMssqlKey(seg.Substring(0, eq));
+                        var val = seg.Substring(eq + 1).Trim();
+                        parts.Add($"{key}={QuoteConnValue(val)}");
+                    }
+                    return string.Join(";", parts);
+                }
+            }
+
+            var uri = new Uri("http://" + rest);
+            var uriServer = FormatMssqlServer(uri.Host, uri.Port > 0 && !uri.IsDefaultPort ? uri.Port : (int?)null);
+            if (!string.IsNullOrEmpty(uriServer)) parts.Add($"Server={QuoteConnValue(uriServer)}");
+            var uriDb = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+            if (!string.IsNullOrEmpty(uriDb)) parts.Add($"Database={QuoteConnValue(uriDb)}");
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                var colon = uri.UserInfo.IndexOf(':');
+                if (colon >= 0)
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo.Substring(0, colon));
+                    var pass = Uri.UnescapeDataString(uri.UserInfo.Substring(colon + 1));
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"User Id={QuoteConnValue(user)}");
+                    parts.Add($"Password={QuoteConnValue(pass)}");
+                }
+                else
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo);
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"User Id={QuoteConnValue(user)}");
+                }
+            }
+            if (!string.IsNullOrEmpty(uri.Query))
+            {
+                foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    if (eq <= 0) continue;
+                    var rawKey = Uri.UnescapeDataString(pair.Substring(0, eq).Replace('+', ' '));
+                    var rawVal = Uri.UnescapeDataString(pair.Substring(eq + 1).Replace('+', ' '));
+                    parts.Add($"{MapMssqlKey(rawKey)}={QuoteConnValue(rawVal)}");
+                }
+            }
+            return string.Join(";", parts);
+        }
+
         public static DbConnection Open(string connectionString, An5Dialect dialect)
         {
             DbConnection conn = dialect switch
             {
-                An5Dialect.Postgres => new Npgsql.NpgsqlConnection(connectionString),
+                An5Dialect.Postgres => new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString)),
                 An5Dialect.Sqlite => new Microsoft.Data.Sqlite.SqliteConnection(NormalizeSqlite(connectionString)),
-                _ => new Microsoft.Data.SqlClient.SqlConnection(connectionString)
+                _ => new Microsoft.Data.SqlClient.SqlConnection(NormalizeMssql(connectionString))
             };
             conn.Open();
             if (dialect == An5Dialect.Sqlite)
@@ -2297,7 +2486,8 @@ ${(() => {
         public List<T> FindMany(string whereClause = null, Dictionary<string, object> parameters = null)
         {
             var list = new List<T>();
-            string query = $"SELECT * FROM {TableName}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string query = $"SELECT * FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause))
             {
                 query += $" WHERE {whereClause}";
@@ -2422,9 +2612,10 @@ ${(() => {
         {
             // TOP goes before the table, LIMIT after the WHERE — appending LIMIT
             // to the SELECT would put it ahead of the predicate.
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
             string query = Dialect == An5Dialect.Mssql
-                ? $"SELECT TOP 1 * FROM {TableName}"
-                : $"SELECT * FROM {TableName}";
+                ? $"SELECT TOP 1 * FROM {quotedTable}"
+                : $"SELECT * FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause))
             {
                 query += $" WHERE {whereClause}";
@@ -2848,7 +3039,7 @@ ${(() => {
         {
             if (id is IAn5QueryArgs || id is IAn5WhereInput || id is IDictionary<string, object>)
                 return FindFirst(id);
-            return FindFirst("Id = @id", new Dictionary<string, object> { { "id", id } });
+            return FindFirst($"{An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect)} = @id", new Dictionary<string, object> { { "id", id } });
         }
 
         private static bool IsScalarColumn(PropertyInfo prop)
@@ -2874,13 +3065,15 @@ ${(() => {
                 var val = prop.GetValue(entity);
                 if (val != null)
                 {
-                    columns.Add(prop.Name);
+                    var col = An5ClientMetadata.ResolveColumn(ModelName, prop.Name);
+                    columns.Add(An5Provider.Quote(col, Dialect));
                     values.Add("@" + prop.Name);
                     sqlParams.Add((prop.Name, val));
                 }
             }
 
-            string query = $"INSERT INTO {TableName} ({string.Join(", ", columns)}) VALUES ({string.Join(", ", values)})";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string query = $"INSERT INTO {quotedTable} ({string.Join(", ", columns)}) VALUES ({string.Join(", ", values)})";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
             {
@@ -2920,7 +3113,8 @@ ${(() => {
                 }
                 else if (val != null)
                 {
-                    sets.Add($"{prop.Name} = @{prop.Name}");
+                    var col = An5ClientMetadata.ResolveColumn(ModelName, prop.Name);
+                    sets.Add($"{An5Provider.Quote(col, Dialect)} = @{prop.Name}");
                     sqlParams.Add((prop.Name, val));
                 }
             }
@@ -2931,7 +3125,9 @@ ${(() => {
             }
 
             sqlParams.Add(("id", idVal));
-            string query = $"UPDATE {TableName} SET {string.Join(", ", sets)} WHERE Id = @id";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            var quotedIdCol = An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect);
+            string query = $"UPDATE {quotedTable} SET {string.Join(", ", sets)} WHERE {quotedIdCol} = @id";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
             {
@@ -2950,7 +3146,9 @@ ${(() => {
 
         public bool Delete(object id)
         {
-            string query = $"DELETE FROM {TableName} WHERE Id = @id";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            var quotedIdCol = An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect);
+            string query = $"DELETE FROM {quotedTable} WHERE {quotedIdCol} = @id";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
             {
@@ -2969,7 +3167,8 @@ ${(() => {
 
         public int Count(string whereClause = null, Dictionary<string, object> parameters = null)
         {
-            string query = $"SELECT COUNT(*) FROM {TableName}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string query = $"SELECT COUNT(*) FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause)) query += $" WHERE {whereClause}";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
@@ -3021,10 +3220,12 @@ ${(() => {
             foreach (var kvp in updateData)
             {
                 string paramName = "@u_" + pIndex++;
-                sets.Add($"{kvp.Key} = {paramName}");
+                var resolvedCol = An5ClientMetadata.ResolveColumn(ModelName, kvp.Key);
+                sets.Add($"{An5Provider.Quote(resolvedCol, Dialect)} = {paramName}");
                 sqlParams.Add((paramName, kvp.Value));
             }
-            string query = $"UPDATE {TableName} SET {string.Join(", ", sets)}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string query = $"UPDATE {quotedTable} SET {string.Join(", ", sets)}";
             if (!string.IsNullOrEmpty(whereClause)) query += $" WHERE {whereClause}";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
@@ -3052,7 +3253,8 @@ ${(() => {
 
         public int DeleteMany(string whereClause = null, Dictionary<string, object> parameters = null)
         {
-            string query = $"DELETE FROM {TableName}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string query = $"DELETE FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause)) query += $" WHERE {whereClause}";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
@@ -3100,16 +3302,17 @@ ${(() => {
                 var dim = vector.Count;
                 var vecJson = JsonSerializer.Serialize(vector);
                 var field = An5Provider.Quote(vectorField, Dialect);
+                var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
                 string sql;
                 if (Dialect == An5Dialect.Postgres)
                 {
                     var op = distanceMetric.Equals("cosine", StringComparison.OrdinalIgnoreCase) ? "<=>"
                            : (distanceMetric.Equals("euclidean", StringComparison.OrdinalIgnoreCase) ? "<->" : "<#>");
-                    sql = $"SELECT *, ({field} {op} @query_vector::vector) AS distance FROM {TableName}";
+                    sql = $"SELECT *, ({field} {op} @query_vector::vector) AS distance FROM {quotedTable}";
                 }
                 else
                 {
-                    sql = $"SELECT TOP ({take}) *, VECTOR_DISTANCE('{distanceMetric}', CAST({field} AS VECTOR({dim}, float32)), CAST(@query_vector AS VECTOR({dim}, float32))) AS distance FROM {TableName} WITH (NOLOCK)";
+                    sql = $"SELECT TOP ({take}) *, VECTOR_DISTANCE('{distanceMetric}', CAST({field} AS VECTOR({dim}, float32)), CAST(@query_vector AS VECTOR({dim}, float32))) AS distance FROM {quotedTable} WITH (NOLOCK)";
                 }
 
                 var p = parameters != null ? new Dictionary<string, object>(parameters) : new Dictionary<string, object>();
@@ -3234,7 +3437,8 @@ ${(() => {
             if (max != null) foreach (var col in max) selectParts.Add($"MAX({An5Provider.Quote(col, Dialect)}) AS _max_{col}");
             if (selectParts.Count == 0) selectParts.Add("COUNT(*) AS _count");
 
-            var query = $"SELECT {string.Join(", ", selectParts)} FROM {TableName}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            var query = $"SELECT {string.Join(", ", selectParts)} FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause)) query += $" WHERE {whereClause}";
 
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
@@ -3292,7 +3496,8 @@ ${(() => {
             if (min != null) foreach (var col in min) selectParts.Add($"MIN({An5Provider.Quote(col, Dialect)}) AS _min_{col}");
             if (max != null) foreach (var col in max) selectParts.Add($"MAX({An5Provider.Quote(col, Dialect)}) AS _max_{col}");
 
-            var query = $"SELECT {string.Join(", ", selectParts)} FROM {TableName}";
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            var query = $"SELECT {string.Join(", ", selectParts)} FROM {quotedTable}";
             if (!string.IsNullOrEmpty(whereClause)) query += $" WHERE {whereClause}";
             query += $" GROUP BY {string.Join(", ", byCols)}";
             if (!string.IsNullOrEmpty(havingClause)) query += $" HAVING {havingClause}";
