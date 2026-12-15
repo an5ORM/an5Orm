@@ -244,6 +244,8 @@ import (
 \t"encoding/json"
 \t"fmt"
 \t"math"
+\t"net"
+\t"net/url"
 \t"reflect"
 \t"sort"
 \t"strings"
@@ -420,6 +422,322 @@ func detectDialect(connStr string) Dialect {
 \t\treturn DialectSqlite
 \t}
 \treturn DialectMssql
+}
+
+// NormalizeDsn detects the dialect and normalizes connStr into a Go database/sql driver DSN.
+func NormalizeDsn(connStr string) (string, Dialect) {
+\tdialect := detectDialect(connStr)
+\tswitch dialect {
+\tcase DialectPostgres:
+\t\treturn NormalizePostgresDsn(connStr), dialect
+\tcase DialectSqlite:
+\t\treturn NormalizeSqliteDsn(connStr), dialect
+\tdefault:
+\t\treturn NormalizeMssqlDsn(connStr), dialect
+\t}
+}
+
+// NormalizeSqliteDsn strips an5 SQLite prefixes such as "sqlite:" and "sqlite:///".
+func NormalizeSqliteDsn(connStr string) string {
+\ttrimmed := strings.TrimSpace(connStr)
+\tlower := strings.ToLower(trimmed)
+\tif strings.HasPrefix(lower, "sqlite://") {
+\t\trest := trimmed[len("sqlite://"):]
+\t\tif rest == "/:memory:" || rest == ":memory:" {
+\t\t\treturn ":memory:"
+\t\t}
+\t\treturn rest
+\t}
+\tif strings.HasPrefix(lower, "sqlite:") {
+\t\treturn trimmed[len("sqlite:"):]
+\t}
+\treturn trimmed
+}
+
+// NormalizePostgresDsn normalizes PostgreSQL URIs or keyword/value strings into a URI DSN.
+func NormalizePostgresDsn(connStr string) string {
+\ttrimmed := strings.TrimSpace(connStr)
+\tlower := strings.ToLower(trimmed)
+\tif strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+\t\tparsed, err := url.Parse(trimmed)
+\t\tif err != nil {
+\t\t\treturn trimmed
+\t\t}
+\t\tif parsed.Scheme == "postgresql" {
+\t\t\tparsed.Scheme = "postgres"
+\t\t}
+\t\treturn parsed.String()
+\t}
+
+\thost := "localhost"
+\tport := ""
+\tdatabase := ""
+\tuser := ""
+\tpassword := ""
+\tquery := url.Values{}
+
+\tfor _, rawPart := range strings.Split(trimmed, ";") {
+\t\tpart := strings.TrimSpace(rawPart)
+\t\tif part == "" {
+\t\t\tcontinue
+\t\t}
+\t\teq := strings.IndexByte(part, '=')
+\t\tif eq < 0 {
+\t\t\tcontinue
+\t\t}
+\t\tkey := strings.ToLower(strings.TrimSpace(part[:eq]))
+\t\tval := strings.TrimSpace(part[eq+1:])
+\t\tswitch key {
+\t\tcase "host", "server", "data source":
+\t\t\th, p := dsnSplitHostPort(val, ',', ':')
+\t\t\tif h != "" {
+\t\t\t\thost = h
+\t\t\t}
+\t\t\tif p != "" {
+\t\t\t\tport = p
+\t\t\t}
+\t\tcase "port":
+\t\t\tport = val
+\t\tcase "database", "initial catalog":
+\t\t\tdatabase = val
+\t\tcase "username", "user", "user id", "uid":
+\t\t\tuser = val
+\t\tcase "password", "pwd":
+\t\t\tpassword = val
+\t\tcase "sslmode", "ssl mode":
+\t\t\tquery.Set("sslmode", strings.ToLower(val))
+\t\tdefault:
+\t\t\tif key != "" && val != "" {
+\t\t\t\tquery.Set(strings.TrimSpace(part[:eq]), val)
+\t\t\t}
+\t\t}
+\t}
+
+\tu := &url.URL{
+\t\tScheme: "postgres",
+\t\tHost:   dsnJoinHostPort(host, port),
+\t}
+\tif user != "" {
+\t\tu.User = url.UserPassword(user, password)
+\t}
+\tif database != "" {
+\t\tu.Path = "/" + database
+\t}
+\tu.RawQuery = query.Encode()
+\treturn u.String()
+}
+
+// NormalizeMssqlDsn converts sqlserver://, mssql://, RFC URIs, and ADO strings
+// into a canonical go-mssqldb connection URL (with ?database=... instead of a /db instance path).
+func NormalizeMssqlDsn(connStr string) string {
+\ttrimmed := strings.TrimSpace(connStr)
+\tlower := strings.ToLower(trimmed)
+
+\twork := trimmed
+\thasUriScheme := false
+\tif strings.HasPrefix(lower, "sqlserver://") {
+\t\twork = trimmed[len("sqlserver://"):]
+\t\thasUriScheme = true
+\t} else if strings.HasPrefix(lower, "mssql://") {
+\t\twork = trimmed[len("mssql://"):]
+\t\thasUriScheme = true
+\t}
+
+\thost := ""
+\tport := "1433"
+\tdatabase := ""
+\tuser := ""
+\tpassword := ""
+\tencrypt := "true"
+\ttrust := "true"
+\textra := url.Values{}
+
+\tparts := strings.Split(work, ";")
+\tkvStart := 0
+\tif hasUriScheme && len(parts) > 0 && dsnIsLeadingUriAuthority(parts[0]) {
+\t\tleading := strings.TrimSpace(parts[0])
+\t\tkvStart = 1
+\t\tif leading != "" {
+\t\t\tif parsed, err := url.Parse("sqlserver://" + leading); err == nil && parsed.Host != "" {
+\t\t\t\tif h := parsed.Hostname(); h != "" {
+\t\t\t\t\thost = h
+\t\t\t\t}
+\t\t\t\tif p := parsed.Port(); p != "" {
+\t\t\t\t\tport = p
+\t\t\t\t}
+\t\t\t\tif parsed.User != nil {
+\t\t\t\t\tuser = parsed.User.Username()
+\t\t\t\t\tif pw, ok := parsed.User.Password(); ok {
+\t\t\t\t\t\tpassword = pw
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\tif dbPath := strings.TrimLeft(parsed.Path, "/"); dbPath != "" {
+\t\t\t\t\tdatabase = dbPath
+\t\t\t\t}
+\t\t\t\tfor k, vals := range parsed.Query() {
+\t\t\t\t\tif len(vals) == 0 {
+\t\t\t\t\t\tcontinue
+\t\t\t\t\t}
+\t\t\t\t\tv := vals[0]
+\t\t\t\t\tswitch strings.ToLower(k) {
+\t\t\t\t\tcase "database", "databasename":
+\t\t\t\t\t\tdatabase = v
+\t\t\t\t\tcase "user", "user id", "uid":
+\t\t\t\t\t\tuser = v
+\t\t\t\t\tcase "password", "pwd":
+\t\t\t\t\t\tpassword = v
+\t\t\t\t\tcase "encrypt":
+\t\t\t\t\t\tencrypt = v
+\t\t\t\t\tcase "trustservercertificate":
+\t\t\t\t\t\ttrust = v
+\t\t\t\t\tdefault:
+\t\t\t\t\t\textra.Set(k, v)
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t} else {
+\t\t\t\th, p := dsnSplitHostPort(leading, ':', ',')
+\t\t\t\tif h != "" {
+\t\t\t\t\thost = h
+\t\t\t\t}
+\t\t\t\tif p != "" {
+\t\t\t\t\tport = p
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+
+\tfor i := kvStart; i < len(parts); i++ {
+\t\tpart := strings.TrimSpace(parts[i])
+\t\tif part == "" {
+\t\t\tcontinue
+\t\t}
+\t\teq := strings.IndexByte(part, '=')
+\t\tif eq < 0 {
+\t\t\tcontinue
+\t\t}
+\t\trawKey := strings.TrimSpace(part[:eq])
+\t\tkey := strings.ToLower(rawKey)
+\t\tval := strings.TrimSpace(part[eq+1:])
+\t\tswitch key {
+\t\tcase "server", "data source", "host", "address":
+\t\t\th, p := dsnSplitHostPort(val, ',', ':')
+\t\t\tif h != "" {
+\t\t\t\thost = h
+\t\t\t}
+\t\t\tif p != "" {
+\t\t\t\tport = p
+\t\t\t}
+\t\tcase "port":
+\t\t\tif val != "" {
+\t\t\t\tport = val
+\t\t\t}
+\t\tcase "database", "databasename", "initial catalog":
+\t\t\tdatabase = val
+\t\tcase "user", "user id", "uid":
+\t\t\tuser = val
+\t\tcase "password", "pwd":
+\t\t\tpassword = val
+\t\tcase "encrypt":
+\t\t\tencrypt = val
+\t\tcase "trustservercertificate":
+\t\t\ttrust = val
+\t\tdefault:
+\t\t\tif rawKey != "" && val != "" {
+\t\t\t\textra.Set(rawKey, val)
+\t\t\t}
+\t\t}
+\t}
+
+\tif host == "" {
+\t\treturn trimmed
+\t}
+
+\tencNorm := dsnNormalizeMssqlEncrypt(encrypt)
+\ttrustNorm := dsnNormalizeMssqlBool(trust, "true")
+
+\tu := &url.URL{
+\t\tScheme: "sqlserver",
+\t\tHost:   dsnJoinHostPort(host, port),
+\t}
+\tif user != "" {
+\t\tu.User = url.UserPassword(user, password)
+\t}
+\tif database != "" {
+\t\textra.Set("database", database)
+\t}
+\textra.Set("encrypt", encNorm)
+\textra.Set("TrustServerCertificate", trustNorm)
+\tu.RawQuery = extra.Encode()
+\treturn u.String()
+}
+
+func dsnIsLeadingUriAuthority(part string) bool {
+\teq := strings.IndexByte(part, '=')
+\tif eq < 0 {
+\t\treturn true
+\t}
+\tfor _, sep := range []byte{'?', '/', '@'} {
+\t\tif idx := strings.IndexByte(part, sep); idx >= 0 && idx < eq {
+\t\t\treturn true
+\t\t}
+\t}
+\treturn false
+}
+
+func dsnSplitHostPort(raw string, sepA, sepB byte) (string, string) {
+\tidxA := strings.LastIndexByte(raw, sepA)
+\tidxB := strings.LastIndexByte(raw, sepB)
+\tsep := idxA
+\tif idxB > sep {
+\t\tsep = idxB
+\t}
+\tif sep > 0 && dsnIsDigits(raw[sep+1:]) {
+\t\treturn strings.TrimSpace(raw[:sep]), strings.TrimSpace(raw[sep+1:])
+\t}
+\treturn strings.TrimSpace(raw), ""
+}
+
+func dsnJoinHostPort(host, port string) string {
+\tif port != "" {
+\t\treturn net.JoinHostPort(host, port)
+\t}
+\treturn host
+}
+
+func dsnIsDigits(s string) bool {
+\tif s == "" {
+\t\treturn false
+\t}
+\tfor i := 0; i < len(s); i++ {
+\t\tif s[i] < '0' || s[i] > '9' {
+\t\t\treturn false
+\t\t}
+\t}
+\treturn true
+}
+
+func dsnNormalizeMssqlEncrypt(val string) string {
+\tswitch strings.ToLower(strings.TrimSpace(val)) {
+\tcase "false", "no", "disable":
+\t\treturn "disable"
+\tcase "true", "yes", "":
+\t\treturn "true"
+\tdefault:
+\t\treturn strings.TrimSpace(val)
+\t}
+}
+
+func dsnNormalizeMssqlBool(val, def string) string {
+\tswitch strings.ToLower(strings.TrimSpace(val)) {
+\tcase "true", "yes":
+\t\treturn "true"
+\tcase "false", "no":
+\t\treturn "false"
+\tcase "":
+\t\treturn def
+\tdefault:
+\t\treturn strings.TrimSpace(val)
+\t}
 }
 
 // Pointer helpers

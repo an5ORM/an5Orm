@@ -1111,6 +1111,25 @@ model Post {
   assertIncludes(postTs, 'authorId?: string | An5.StringFilter;');
 });
 
+test('GolangGenerator emits URI/DSN normalization helpers for Postgres, MSSQL, and SQLite', async () => {
+  const models = await parse('go-dsn', `
+model User {
+  id    NVARCHAR(64) @id @default(uuid())
+  email NVARCHAR(255) @unique
+  @@map("users")
+}
+`, 'mssql');
+
+  const goDir = path.join(tmpRoot, 'go-dsn');
+  new GolangGenerator(goDir).generate(models);
+
+  const clientGo = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(clientGo, 'func NormalizeDsn(connStr string) (string, Dialect)');
+  assertIncludes(clientGo, 'func NormalizeMssqlDsn(connStr string) string');
+  assertIncludes(clientGo, 'func NormalizePostgresDsn(connStr string) string');
+  assertIncludes(clientGo, 'func NormalizeSqliteDsn(connStr string) string');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()
