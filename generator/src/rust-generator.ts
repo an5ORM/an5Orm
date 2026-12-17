@@ -96,12 +96,20 @@ impl SortOrder {
 pub enum Dialect {
     Mssql,
     Postgres,
+    Mysql,
     Sqlite,
 }
 
 impl Dialect {
     pub fn detect(conn_str: &str) -> Self {
         let l = conn_str.trim().to_lowercase();
+        if l.starts_with("mysql://")
+            || l.starts_with("mysql2://")
+            || l.starts_with("mariadb://")
+            || l.contains("port=3306")
+        {
+            return Dialect::Mysql;
+        }
         if l.starts_with("postgres://")
             || l.starts_with("postgresql://")
             || l.contains("port=5432")
@@ -126,6 +134,7 @@ impl Dialect {
             Dialect::Postgres | Dialect::Sqlite => {
                 format!("\\"{}\\"", name.replace('"', "\\"\\""))
             }
+            Dialect::Mysql => format!("\`{}\`", name.replace('\`', "\`\`")),
             Dialect::Mssql => format!("[{}]", name.replace(']', "]]")),
         }
     }

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Rust generator MySQL dialect support (`generator/src/rust-generator.ts`)** — added `Dialect::Mysql` (`mysql://`, `mysql2://`, `mariadb://`, `port=3306`) and backtick identifier quoting to generated Rust `filters.rs`.
 - **Non-SQLite logical data dump and FK-safe restore (`data-snapshot.ts`, `snapshot.ts`, `sqlite-snapshot.ts`, `cli.ts`)** — extended `db:snapshot` (`list`, `create`, `restore`) and `db:restore` to support SQL Server, PostgreSQL, and MySQL in addition to file-backed SQLite `.bak` backups. Added `buildPagedSelectSql()`, `snapshotDatabaseTables()`, `decodeSnapshotValue()`, `resolveDataSnapshot()`, and `restoreDataSnapshot()` in `data-snapshot.ts` to export full paginated logical JSON dumps (`data-dump-<provider>.<timestamp>.json`, with optional `--tables`, `--page-size`, and `--max-rows`) beyond the 1,000-row migration cap, preview restores (`--preview`/`--dry-run`), save pre-restore safety backups (`pre-restore-<provider>.<timestamp>.json` unless `--no-snapshot` is passed), prompt interactively in TTY sessions (`--yes`/`-y`), delete child-first and insert parent-first by foreign-key dependency order inside transactions, handle SQL Server `SET IDENTITY_INSERT` automatically, and round-trip `$type: "bytes"` binary columns; verified across offline unit, SQLite FK/blob transaction, and live PostgreSQL/MySQL/SQL Server tests.
 
 ### Fixed
