@@ -1111,7 +1111,7 @@ model Post {
   assertIncludes(postTs, 'authorId?: string | An5.StringFilter;');
 });
 
-test('GolangGenerator emits URI/DSN normalization helpers for Postgres, MSSQL, and SQLite', async () => {
+test('GolangGenerator emits URI/DSN normalization helpers and MySQL dialect support', async () => {
   const models = await parse('go-dsn', `
 model User {
   id    NVARCHAR(64) @id @default(uuid())
@@ -1124,10 +1124,14 @@ model User {
   new GolangGenerator(goDir).generate(models);
 
   const clientGo = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(clientGo, 'DialectMysql    Dialect = "mysql"');
   assertIncludes(clientGo, 'func NormalizeDsn(connStr string) (string, Dialect)');
   assertIncludes(clientGo, 'func NormalizeMssqlDsn(connStr string) string');
   assertIncludes(clientGo, 'func NormalizePostgresDsn(connStr string) string');
+  assertIncludes(clientGo, 'func NormalizeMysqlDsn(connStr string) string');
   assertIncludes(clientGo, 'func NormalizeSqliteDsn(connStr string) string');
+  assertIncludes(clientGo, 'c.Dialect == DialectMysql');
+  assertIncludes(clientGo, 'LIMIT 18446744073709551615');
   assertIncludes(clientGo, 'return fmt.Sprintf("@p%d", n)');
 });
 

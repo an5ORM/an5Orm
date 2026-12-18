@@ -421,6 +421,7 @@ const (
 \tDialectMssql    Dialect = "mssql"
 \tDialectPostgres Dialect = "postgres"
 \tDialectSqlite   Dialect = "sqlite"
+\tDialectMysql    Dialect = "mysql"
 )
 
 // detectDialect infers dialect from a connection string.
@@ -428,6 +429,9 @@ func detectDialect(connStr string) Dialect {
 \tl := strings.ToLower(strings.TrimSpace(connStr))
 \tif strings.HasPrefix(l, "postgres://") || strings.HasPrefix(l, "postgresql://") || strings.Contains(l, "port=5432") {
 \t\treturn DialectPostgres
+\t}
+\tif strings.HasPrefix(l, "mysql://") || strings.HasPrefix(l, "mysql2://") || strings.HasPrefix(l, "mariadb://") || strings.Contains(l, "port=3306") || strings.Contains(l, "@tcp(") || strings.Contains(l, "@unix(") {
+\t\treturn DialectMysql
 \t}
 \tif l == "sqlite" || strings.HasPrefix(l, "sqlite://") || strings.HasPrefix(l, "sqlite:") || strings.HasPrefix(l, "file:") || strings.HasSuffix(l, ".db") || strings.HasSuffix(l, ".sqlite") || strings.HasSuffix(l, ".sqlite3") || l == ":memory:" {
 \t\treturn DialectSqlite
@@ -441,11 +445,128 @@ func NormalizeDsn(connStr string) (string, Dialect) {
 \tswitch dialect {
 \tcase DialectPostgres:
 \t\treturn NormalizePostgresDsn(connStr), dialect
+\tcase DialectMysql:
+\t\treturn NormalizeMysqlDsn(connStr), dialect
 \tcase DialectSqlite:
 \t\treturn NormalizeSqliteDsn(connStr), dialect
 \tdefault:
 \t\treturn NormalizeMssqlDsn(connStr), dialect
 \t}
+}
+
+// NormalizeMysqlDsn converts MySQL/MariaDB URIs and keyword/value strings into a
+// go-sql-driver/mysql compatible tcp(...) DSN with parseTime=true enabled by default.
+func NormalizeMysqlDsn(connStr string) string {
+\ttrimmed := strings.TrimSpace(connStr)
+\tlower := strings.ToLower(trimmed)
+\tif strings.Contains(lower, "@tcp(") || strings.Contains(lower, "@unix(") {
+\t\tif strings.Contains(lower, "parsetime=") {
+\t\t\treturn trimmed
+\t\t}
+\t\tif strings.Contains(trimmed, "?") {
+\t\t\treturn trimmed + "&parseTime=true"
+\t\t}
+\t\treturn trimmed + "?parseTime=true"
+\t}
+
+\tif strings.HasPrefix(lower, "mysql://") || strings.HasPrefix(lower, "mysql2://") || strings.HasPrefix(lower, "mariadb://") {
+\t\tnormalized := trimmed
+\t\tif strings.HasPrefix(lower, "mysql2://") {
+\t\t\tnormalized = "mysql://" + trimmed[len("mysql2://"):]
+\t\t} else if strings.HasPrefix(lower, "mariadb://") {
+\t\t\tnormalized = "mysql://" + trimmed[len("mariadb://"):]
+\t\t}
+\t\tparsed, err := url.Parse(normalized)
+\t\tif err != nil {
+\t\t\treturn trimmed
+\t\t}
+\t\thost := parsed.Hostname()
+\t\tif host == "" {
+\t\t\thost = "localhost"
+\t\t}
+\t\tport := parsed.Port()
+\t\tif port == "" {
+\t\t\tport = "3306"
+\t\t}
+\t\tdbName := strings.TrimPrefix(parsed.Path, "/")
+\t\tvar auth string
+\t\tif parsed.User != nil {
+\t\t\tuser := parsed.User.Username()
+\t\t\tif pass, hasPass := parsed.User.Password(); hasPass {
+\t\t\t\tauth = user + ":" + pass + "@"
+\t\t\t} else if user != "" {
+\t\t\t\tauth = user + "@"
+\t\t\t}
+\t\t}
+\t\tquery := parsed.Query()
+\t\tif !query.Has("parseTime") {
+\t\t\tquery.Set("parseTime", "true")
+\t\t}
+\t\tdsn := auth + "tcp(" + dsnJoinHostPort(host, port) + ")/" + dbName
+\t\tif encoded := query.Encode(); encoded != "" {
+\t\t\tdsn += "?" + encoded
+\t\t}
+\t\treturn dsn
+\t}
+
+\thost := "localhost"
+\tport := "3306"
+\tdatabase := ""
+\tuser := ""
+\tpassword := ""
+\tquery := url.Values{}
+
+\tfor _, rawPart := range strings.Split(trimmed, ";") {
+\t\tpart := strings.TrimSpace(rawPart)
+\t\tif part == "" {
+\t\t\tcontinue
+\t\t}
+\t\teq := strings.IndexByte(part, '=')
+\t\tif eq < 0 {
+\t\t\tcontinue
+\t\t}
+\t\tkey := strings.ToLower(strings.TrimSpace(part[:eq]))
+\t\tval := strings.TrimSpace(part[eq+1:])
+\t\tswitch key {
+\t\tcase "host", "server", "data source":
+\t\t\th, p := dsnSplitHostPort(val, ',', ':')
+\t\t\tif h != "" {
+\t\t\t\thost = h
+\t\t\t}
+\t\t\tif p != "" {
+\t\t\t\tport = p
+\t\t\t}
+\t\tcase "port":
+\t\t\tif val != "" {
+\t\t\t\tport = val
+\t\t\t}
+\t\tcase "database", "initial catalog":
+\t\t\tdatabase = val
+\t\tcase "username", "user", "user id", "uid":
+\t\t\tuser = val
+\t\tcase "password", "pwd":
+\t\t\tpassword = val
+\t\tdefault:
+\t\t\tif key != "" && val != "" {
+\t\t\t\tquery.Set(strings.TrimSpace(part[:eq]), val)
+\t\t\t}
+\t\t}
+\t}
+
+\tif !query.Has("parseTime") {
+\t\tquery.Set("parseTime", "true")
+\t}
+\tvar auth string
+\tif user != "" && password != "" {
+\t\tauth = user + ":" + password + "@"
+\t} else if user != "" {
+\t\tauth = user + "@"
+\t}
+\tdsn := auth + "tcp(" + dsnJoinHostPort(host, port) + ")/" + database
+\tif encoded := query.Encode(); encoded != "" {
+\t\tdsn += "?" + encoded
+\t}
+\treturn dsn
 }
 
 // NormalizeSqliteDsn strips an5 SQLite prefixes such as "sqlite:" and "sqlite:///".
@@ -835,6 +956,9 @@ func NewTableClient[T any](db *sql.DB, tableName string, dialect Dialect) *Table
 
 // quoteName quotes a column/identifier for the dialect.
 func (c *TableClient[T]) quoteName(name string) string {
+\tif c.Dialect == DialectMysql {
+\t\treturn "\`" + strings.ReplaceAll(name, "\`", "\`\`") + "\`"
+\t}
 \tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite {
 \t\treturn \`"\` + strings.ReplaceAll(name, \`"\`, \`""\`) + \`"\`
 \t}
@@ -867,7 +991,7 @@ func (c *TableClient[T]) quoteTableName(rawTable string) string {
 \tif len(cleaned) == 0 {
 \t\treturn c.quoteName(rawTable)
 \t}
-\tif c.Dialect == DialectSqlite && len(cleaned) == 2 && strings.EqualFold(cleaned[0], "dbo") {
+\tif (c.Dialect == DialectSqlite || c.Dialect == DialectMysql) && len(cleaned) == 2 && strings.EqualFold(cleaned[0], "dbo") {
 \t\tcleaned = cleaned[1:]
 \t}
 \tquoted := make([]string, len(cleaned))
@@ -882,7 +1006,7 @@ func (c *TableClient[T]) quoteTable() string {
 \treturn c.quoteTableName(c.TableName)
 }
 
-// ph returns a positional placeholder - $N for Postgres, @pN for MSSQL, ? for SQLite.
+// ph returns a positional placeholder - $N for Postgres, @pN for MSSQL, ? for SQLite and MySQL.
 func (c *TableClient[T]) ph(n int) string {
 \tif c.Dialect == DialectPostgres {
 \t\treturn fmt.Sprintf("$%d", n)
@@ -1602,12 +1726,14 @@ func (c *TableClient[T]) buildSelectQuery(rawTable string, selectCols []string, 
 \t} else if c.Dialect == DialectMssql && skip > 0 {
 \t\tquery += " ORDER BY (SELECT NULL)"
 \t}
-\tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite {
+\tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite || c.Dialect == DialectMysql {
 \t\tif hasTake {
 \t\t\tquery += fmt.Sprintf(" LIMIT %d", take)
 \t\t} else if skip > 0 {
 \t\t\tif c.Dialect == DialectSqlite {
 \t\t\t\tquery += " LIMIT -1"
+\t\t\t} else if c.Dialect == DialectMysql {
+\t\t\t\tquery += " LIMIT 18446744073709551615"
 \t\t\t} else {
 \t\t\t\tquery += " LIMIT ALL"
 \t\t\t}
@@ -2655,11 +2781,13 @@ func (c *TableClient[T]) GroupBy(ctx context.Context, args interface{}) ([]map[s
 \t}
 \tif take > 0 || skip > 0 {
 \t\tif skip < 0 { skip = 0 }
-\t\tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite {
+\t\tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite || c.Dialect == DialectMysql {
 \t\t\tif take > 0 {
 \t\t\t\tquery += fmt.Sprintf(" LIMIT %d", take)
 \t\t\t} else if c.Dialect == DialectSqlite {
 \t\t\t\tquery += " LIMIT -1"
+\t\t\t} else if c.Dialect == DialectMysql {
+\t\t\t\tquery += " LIMIT 18446744073709551615"
 \t\t\t} else {
 \t\t\t\tquery += " LIMIT ALL"
 \t\t\t}
@@ -4326,7 +4454,7 @@ func (c *TableClient[T]) VectorSearch(ctx context.Context, vector []float64, opt
 \tvecStr := string(vecBytes)
 
 \t// 1. Primary path: dialect-aware native SQL vector query
-\tif c.Dialect != DialectSqlite {
+\tif c.Dialect == DialectPostgres || c.Dialect == DialectMssql {
 \t\tvar sqlQuery string
 \t\tqueryArgs := append([]interface{}{vecStr}, whereQueryArgs...)
 \t\tif c.Dialect == DialectPostgres {
