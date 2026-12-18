@@ -31,10 +31,10 @@ Commands:
     status                                         View migration status
   db:seed, seed              Run project seed script (seed.ts / seed.js)
   db:cleanup, cleanup [--preview] [--no-snapshot]  Clean up extra database tables and views
-  db:snapshot, snapshot      Manage SQLite (.bak) & logical non-SQLite (.json) snapshots in .an5/snapshots/:
+  db:snapshot, snapshot      Manage SQLite (.bak) & logical non-SQLite (.json/.json.gz) snapshots in .an5/snapshots/:
     list                     List available snapshots for the active database/provider (default)
-    create [--tables a,b] [--page-size <n>] [--max-rows <n>]
-                             Save a manual SQLite .bak or paginated JSON logical dump
+    create [--tables a,b] [--page-size <n>] [--max-rows <n>] [--compress | -z]
+                             Save a manual SQLite .bak or paginated JSON/gzip logical dump
     restore [<file>] [--preview] [--no-snapshot] [--yes | -y]
                              Restore a snapshot safely (pre-restore backup + FK/WAL handling)
   db:restore, restore [<file>] [--preview] [--no-snapshot] [--yes | -y]  Shorthand for db:snapshot restore

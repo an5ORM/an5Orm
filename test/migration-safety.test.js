@@ -280,6 +280,7 @@ test('snapshotMigrationTables saves bounded JSON backups, tolerates missing tabl
     // Path traversal checks
     assert.throws(() => readDataSnapshot('../outside.json', workDir), /without path separators/);
     assert.throws(() => readDataSnapshot('sub/snap.json', workDir), /without path separators/);
+    assert.throws(() => readDataSnapshot('../outside.json.gz', workDir), /without path separators/);
     assert.throws(() => readDataSnapshot('bad.txt', workDir), /without path separators/);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
@@ -615,6 +616,42 @@ maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables w
       { id: 20, teamId: 2, role: 'role-2' },
       { id: 30, teamId: 3, role: 'role-3' },
     ]);
+
+    // Streaming gzip dump (.json.gz) + compressed pre-restore safety backup + restore verification.
+    const gzDump = await snapshotDatabaseTables({
+      provider: 'sqlite',
+      tables: ['teams', 'members'],
+      queryRows: (sql) => sqliteDb.query(sql),
+      rootDir: workDir,
+      pageSize: 2,
+      compress: true,
+    });
+    assert.equal(gzDump.compressed, true);
+    assert.ok(gzDump.fullPath.endsWith('.json.gz'));
+    const rawGzBytes = fs.readFileSync(gzDump.fullPath);
+    assert.equal(rawGzBytes[0], 0x1f);
+    assert.equal(rawGzBytes[1], 0x8b);
+    const gzListed = listDataSnapshots(workDir, 'sqlite');
+    assert.ok(gzListed.some((entry) => entry.fileName === path.basename(gzDump.fullPath) && entry.compressed === true));
+    const gzParsed = readDataSnapshot(path.basename(gzDump.fullPath), workDir);
+    assert.equal(gzParsed.tables.teams.rowCount, 3);
+    assert.equal(gzParsed.tables.members.rowCount, 3);
+
+    await adapter.$executeRawUnsafe('DELETE FROM members');
+    await adapter.$executeRawUnsafe('DELETE FROM teams');
+    const gzRestored = await restoreDataSnapshot({
+      provider: 'sqlite',
+      db: sqliteDb,
+      snapshotName: path.basename(gzDump.fullPath),
+      rootDir: workDir,
+      yes: true,
+      log: () => undefined,
+    });
+    assert.equal(gzRestored.restoredRows, 6);
+    assert.ok(gzRestored.backupRelativePath && gzRestored.backupRelativePath.endsWith('.json.gz'));
+    const teamsAfterGz = await adapter.$queryRawUnsafe('SELECT id, name, badge FROM teams ORDER BY id');
+    assert.equal(teamsAfterGz.length, 3);
+    assert.equal(Buffer.from(teamsAfterGz[2].badge).toString('utf8'), 'badge-3');
   } finally {
     await adapter.$disconnect().catch(() => {});
     try { db.close(); } catch {}

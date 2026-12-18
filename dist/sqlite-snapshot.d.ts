@@ -14,6 +14,7 @@ export interface SnapshotOptions {
     maxRows?: number | undefined;
     pageSize?: number | undefined;
     tables?: string[] | undefined;
+    compress?: boolean | undefined;
 }
 export interface SqliteSnapshotEntry {
     fileName: string;

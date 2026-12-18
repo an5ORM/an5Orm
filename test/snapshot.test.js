@@ -105,6 +105,22 @@ test('parseSnapshotOptions handles list/create/restore, default action, flags, a
       yes: true,
     },
   );
+  assert.deepEqual(parseSnapshotOptions(['create', '--compress']), {
+    action: 'create',
+    snapshotName: undefined,
+    preview: false,
+    skipSnapshot: false,
+    compress: true,
+  });
+  assert.deepEqual(parseSnapshotOptions(['create', '-z', '--gzip']), {
+    action: 'create',
+    snapshotName: undefined,
+    preview: false,
+    skipSnapshot: false,
+    compress: true,
+  });
+  assert.throws(() => parseSnapshotOptions(['list', '--compress']), /only supported for snapshot create/);
+  assert.throws(() => parseSnapshotOptions(['restore', '-z']), /only supported for snapshot create/);
 });
 
 test('listSqliteSnapshots, resolveSqliteSnapshot, and restoreSqliteSnapshot enforce safety and clear sidecars', () => {

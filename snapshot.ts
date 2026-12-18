@@ -83,6 +83,7 @@ async function runLogicalSnapshotCommand(
       if (entry.truncatedTables && entry.truncatedTables.length > 0) {
         metaParts.push(`truncated: ${entry.truncatedTables.join(', ')}`);
       }
+      if (entry.compressed) metaParts.push('gzip');
       metaParts.push(`${entry.sizeBytes} bytes`, entry.modifiedAt);
       console.log(`   - ${entry.fileName} (${metaParts.join(', ')})${marker}`);
     });
@@ -121,6 +122,7 @@ async function runLogicalSnapshotCommand(
         rootDir,
         pageSize: options.pageSize,
         maxRowsPerTable: options.maxRows ?? null,
+        compress: options.compress,
       });
 
       const truncatedNote = result.truncatedTables.length > 0
@@ -198,9 +200,9 @@ async function run(): Promise<void> {
     return;
   }
 
-  if (options.tables || options.maxRows !== undefined || options.pageSize !== undefined) {
+  if (options.tables || options.maxRows !== undefined || options.pageSize !== undefined || options.compress) {
     throw new Error(
-      'Options --tables, --page-size, and --max-rows apply only to logical JSON snapshots on non-SQLite databases.',
+      'Options --tables, --page-size, --max-rows, and --compress apply only to logical JSON snapshots on non-SQLite databases.',
     );
   }
 

@@ -64,6 +64,8 @@ async function runLogicalSnapshotCommand(provider, connectionString, options) {
             if (entry.truncatedTables && entry.truncatedTables.length > 0) {
                 metaParts.push(`truncated: ${entry.truncatedTables.join(', ')}`);
             }
+            if (entry.compressed)
+                metaParts.push('gzip');
             metaParts.push(`${entry.sizeBytes} bytes`, entry.modifiedAt);
             console.log(`   - ${entry.fileName} (${metaParts.join(', ')})${marker}`);
         });
@@ -98,6 +100,7 @@ async function runLogicalSnapshotCommand(provider, connectionString, options) {
                 rootDir,
                 pageSize: options.pageSize,
                 maxRowsPerTable: options.maxRows ?? null,
+                compress: options.compress,
             });
             const truncatedNote = result.truncatedTables.length > 0
                 ? ` (truncated at --max-rows for: ${result.truncatedTables.join(', ')})`
@@ -164,8 +167,8 @@ async function run() {
         await runLogicalSnapshotCommand(provider, connStr, options);
         return;
     }
-    if (options.tables || options.maxRows !== undefined || options.pageSize !== undefined) {
-        throw new Error('Options --tables, --page-size, and --max-rows apply only to logical JSON snapshots on non-SQLite databases.');
+    if (options.tables || options.maxRows !== undefined || options.pageSize !== undefined || options.compress) {
+        throw new Error('Options --tables, --page-size, --max-rows, and --compress apply only to logical JSON snapshots on non-SQLite databases.');
     }
     const dbPath = (0, sqlite_snapshot_1.resolveSqliteFilePath)(connStr, rootDir);
     if (!dbPath) {

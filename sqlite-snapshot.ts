@@ -22,6 +22,7 @@ export interface SnapshotOptions {
   maxRows?: number | undefined;
   pageSize?: number | undefined;
   tables?: string[] | undefined;
+  compress?: boolean | undefined;
 }
 
 export interface SqliteSnapshotEntry {
@@ -95,6 +96,7 @@ export function parseSnapshotOptions(
   let maxRows: number | undefined;
   let pageSize: number | undefined;
   let tables: string[] | undefined;
+  let compress = false;
   let snapshotName: string | undefined;
 
   for (let i = 0; i < args.length; i += 1) {
@@ -145,6 +147,13 @@ export function parseSnapshotOptions(
       tables = tables ? [...tables, ...nextTables] : nextTables;
       continue;
     }
+    if (arg === '--compress' || arg === '--gzip' || arg === '-z') {
+      if (action !== 'create') {
+        throw new Error(`Option "${arg}" is only supported for snapshot create.`);
+      }
+      compress = true;
+      continue;
+    }
     if (arg.startsWith('-')) {
       throw new Error(`Unknown option "${arg}".`);
     }
@@ -166,6 +175,7 @@ export function parseSnapshotOptions(
     ...(maxRows !== undefined ? { maxRows } : {}),
     ...(pageSize !== undefined ? { pageSize } : {}),
     ...(tables !== undefined ? { tables } : {}),
+    ...(compress ? { compress: true } : {}),
   };
 }
 

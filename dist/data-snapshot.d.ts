@@ -27,6 +27,7 @@ export interface DataSnapshotEntry {
     fullPath: string;
     sizeBytes: number;
     modifiedAt: string;
+    compressed?: boolean | undefined;
     provider?: Provider | undefined;
     action?: DataSnapshotAction | undefined;
     tableCount?: number | undefined;
@@ -49,6 +50,7 @@ export interface SnapshotMigrationTablesResult {
     tableCount: number;
     totalRows: number;
     truncatedTables: string[];
+    compressed?: boolean | undefined;
 }
 export interface SnapshotDatabaseTablesOptions {
     provider: Provider;
@@ -59,6 +61,7 @@ export interface SnapshotDatabaseTablesOptions {
     pageSize?: number | undefined;
     maxRowsPerTable?: number | null | undefined;
     maxSnapshots?: number | undefined;
+    compress?: boolean | undefined;
 }
 export interface DataRestoreDatabase {
     query: <T = Record<string, unknown>>(sql: string, ...values: unknown[]) => Promise<readonly T[]>;
@@ -78,6 +81,7 @@ export interface RestoreDataSnapshotOptions {
     prompt?: ((question: string) => Promise<string>) | undefined;
     maxSnapshots?: number | undefined;
     pageSize?: number | undefined;
+    compress?: boolean | undefined;
     log?: ((message: string) => void) | undefined;
 }
 export interface RestoreDataSnapshotResult {
@@ -101,8 +105,9 @@ export interface DestructiveConfirmationOptions {
     prompt?: ((question: string) => Promise<string>) | undefined;
     log?: ((message: string) => void) | undefined;
 }
+export declare function isCompressedSnapshotFile(fileName: string): boolean;
 /**
- * Returns whether a filename follows an AN5 logical JSON snapshot naming convention.
+ * Returns whether a filename follows an AN5 logical JSON/gzip snapshot naming convention.
  */
 export declare function isDataSnapshotFileName(fileName: string): boolean;
 /**
@@ -124,18 +129,18 @@ export declare function decodeSnapshotValue(value: unknown): unknown;
  */
 export declare function snapshotMigrationTables(options: SnapshotMigrationTablesOptions): Promise<SnapshotMigrationTablesResult | undefined>;
 /**
- * Exports full (or caller-bounded) paginated logical JSON row dumps for database tables
- * under `<rootDir>/.an5/snapshots/`. Unlike `snapshotMigrationTables`, passing no `maxRowsPerTable`
- * streams every page via `buildPagedSelectSql` without truncating at the 1,000-row cap.
+ * Streams full (or caller-bounded) paginated logical JSON row dumps for database tables
+ * under `<rootDir>/.an5/snapshots/` (optionally gzip-compressed as `.json.gz` when
+ * `compress` is set). Pages are written incrementally without buffering every table in memory.
  */
 export declare function snapshotDatabaseTables(options: SnapshotDatabaseTablesOptions): Promise<SnapshotMigrationTablesResult>;
 /**
- * Lists saved logical JSON snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
+ * Lists saved logical JSON / gzip snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
  * When `provider` is passed, only snapshots belonging to that provider are returned.
  */
 export declare function listDataSnapshots(rootDir?: string, provider?: Provider): DataSnapshotEntry[];
 /**
- * Safely reads and validates a logical JSON snapshot file by filename only (rejecting path traversal).
+ * Safely reads and validates a logical JSON or `.json.gz` snapshot file by filename only (rejecting path traversal).
  */
 export declare function readDataSnapshot(fileName: string, rootDir?: string): MigrationDataSnapshot;
 /**

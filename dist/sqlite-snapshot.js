@@ -53,6 +53,7 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
     let maxRows;
     let pageSize;
     let tables;
+    let compress = false;
     let snapshotName;
     for (let i = 0; i < args.length; i += 1) {
         const arg = args[i];
@@ -102,6 +103,13 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
             tables = tables ? [...tables, ...nextTables] : nextTables;
             continue;
         }
+        if (arg === '--compress' || arg === '--gzip' || arg === '-z') {
+            if (action !== 'create') {
+                throw new Error(`Option "${arg}" is only supported for snapshot create.`);
+            }
+            compress = true;
+            continue;
+        }
         if (arg.startsWith('-')) {
             throw new Error(`Unknown option "${arg}".`);
         }
@@ -122,6 +130,7 @@ function parseSnapshotOptions(rawArgs, defaultAction = 'list') {
         ...(maxRows !== undefined ? { maxRows } : {}),
         ...(pageSize !== undefined ? { pageSize } : {}),
         ...(tables !== undefined ? { tables } : {}),
+        ...(compress ? { compress: true } : {}),
     };
 }
 /**
