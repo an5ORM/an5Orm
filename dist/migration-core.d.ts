@@ -158,7 +158,7 @@ export declare function buildCreateTableSql(model: SchemaModel, provider?: Provi
  * supplies the view statement that migration files can execute.
  */
 export declare function buildCreateViewSql(model: SchemaModel, provider?: Provider): string;
-export declare function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider?: Provider, allowDestructive?: boolean): void;
+export declare function buildIndexDiff(model: SchemaModel, artifacts: TableArtifacts, ops: MigrationOp[], provider?: Provider, allowDestructive?: boolean, addedColumns?: Set<string>): void;
 export declare function generateColumnDiff(model: SchemaModel, dbColumns: DbColumn[], ops: MigrationOp[], provider?: Provider, context?: ColumnDiffContext): void;
 export declare function generateDiff(schemaModels: SchemaModel[], dbTables: string[], introspectTable: (tableName: string) => Promise<DbColumn[]>, introspectArtifacts?: (tableName: string) => Promise<TableArtifacts>, dbViews?: string[], introspectViewDefinition?: (viewName: string) => Promise<string | null>, provider?: Provider, defaultSchema?: string, options?: GenerateDiffOptions): Promise<MigrationOp[]>;
 export declare function buildMigrationFile(timestamp: string, ops: MigrationOp[], provider?: Provider): string;

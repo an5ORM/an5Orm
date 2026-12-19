@@ -944,6 +944,7 @@ export function buildIndexDiff(
   ops: MigrationOp[],
   provider: Provider = DEFAULT_PROVIDER,
   allowDestructive = false,
+  addedColumns: Set<string> = new Set(),
 ): void {
   const dialect = dialectFor(provider);
   const existingIndexes = new Set((artifacts.indexes || []).map(name => name.toLowerCase()));
@@ -971,7 +972,9 @@ export function buildIndexDiff(
         sql: dialect.supportsNamedUniqueConstraint
           ? dialect.addUniqueConstraint(quotedName, quotedTable, [quotedField])
           : dialect.createUniqueIndex(quotedName, quotedTable, [quotedField]),
-        preflightSql: buildUniqueConstraintPreflightSql(model.tableName, [field.name], provider),
+        preflightSql: addedColumns.has(field.name.toLowerCase())
+          ? []
+          : buildUniqueConstraintPreflightSql(model.tableName, [field.name], provider),
       });
     }
   }
@@ -995,7 +998,9 @@ export function buildIndexDiff(
         sql: dialect.supportsNamedUniqueConstraint
           ? dialect.addUniqueConstraint(quotedName, quotedTable, quotedFields)
           : dialect.createUniqueIndex(quotedName, quotedTable, quotedFields),
-        preflightSql: buildUniqueConstraintPreflightSql(model.tableName, fields, provider),
+        preflightSql: fields.some(field => addedColumns.has(field.toLowerCase()))
+          ? []
+          : buildUniqueConstraintPreflightSql(model.tableName, fields, provider),
       });
     }
   }
@@ -1655,11 +1660,16 @@ export async function generateDiff(
           : model.fields
             .filter(field => field.isUnique && !field.isId && !existingColumns.has(field.name.toLowerCase()))
             .map(field => field.uniqueName ?? fieldUniqueConstraintName(model, field));
+        const addedColumns = new Set(
+          tableOps
+            .filter(op => op.type === 'ADD_COLUMN' && op.column)
+            .map(op => op.column!.toLowerCase()),
+        );
         buildIndexDiff(model, {
           indexes: artifacts.indexes ?? [],
           uniqueConstraints: [...(artifacts.uniqueConstraints ?? []), ...addedUniqueNames],
           ...(artifacts.uniqueColumnSets !== undefined ? { uniqueColumnSets: artifacts.uniqueColumnSets } : {}),
-        }, tableOps, provider, allowDestructive);
+        }, tableOps, provider, allowDestructive, addedColumns);
       }
       if (allowDestructive) {
         // Drop stale indexes and unique constraints before altering or dropping columns that back them.

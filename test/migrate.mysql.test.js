@@ -154,8 +154,8 @@ test('MySQL diff emits ADD_COLUMN + ADD_UNIQUE, MODIFY COLUMN, and DROP INDEX ro
   const addUniqueCode = ops.find((op) => op.type === 'ADD_UNIQUE' && op.column === 'code');
   assert.ok(addUniqueCode);
   assert.equal(addUniqueCode.sql, 'ALTER TABLE `widgets` ADD CONSTRAINT `UQ_widgets_code` UNIQUE (`code`)');
-  assert.equal((addUniqueCode.preflightSql || []).length, 1);
-  assert.match(addUniqueCode.preflightSql[0], /WHERE `code` IS NOT NULL[\s\S]*GROUP BY `code`[\s\S]*HAVING COUNT\(\*\) > 1/);
+  // `code` is newly added via ADD_COLUMN in the same diff, so preflight cannot query it yet.
+  assert.deepEqual(addUniqueCode.preflightSql, []);
 
   const file = buildMigrationFile('2026-12-04T12-01-00', ops, 'mysql');
   assert.equal(file.includes('-- migrate:preflight'), true);
@@ -163,7 +163,33 @@ test('MySQL diff emits ADD_COLUMN + ADD_UNIQUE, MODIFY COLUMN, and DROP INDEX ro
   assert.match(file, /-- WARNING: Column size shrinks/);
   assert.match(file, /ALTER TABLE `widgets` MODIFY COLUMN `name` VARCHAR\(100\) NOT NULL;/);
   assert.match(file, /ALTER TABLE `widgets` ADD CONSTRAINT `UQ_widgets_code` UNIQUE \(`code`\);/);
-  assert.equal(splitSqlStatements(parseMigrationSections(file).preflight).length, 3);
+  assert.equal(splitSqlStatements(parseMigrationSections(file).preflight).length, 2);
+
+  // Adding @unique on an already-existing column DOES emit duplicate preflight SQL.
+  const existingUniqueModel = parseSchemaText(`
+    model Widget {
+      id   INT @id
+      sku  VARCHAR(64) @unique
+      @@map("widgets")
+    }
+  `, 'mysql');
+  const existingUniqueOps = await generateDiff(
+    existingUniqueModel,
+    ['widgets'],
+    async () => [
+      { columnName: 'id', dataType: 'int', isNullable: false, isPrimaryKey: true, isIdentity: false, provider: 'mysql' },
+      { columnName: 'sku', dataType: 'varchar', maxLength: 64, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'mysql' },
+    ],
+    async () => ({ indexes: [], uniqueConstraints: [] }),
+    [],
+    undefined,
+    'mysql',
+    'an5_ci',
+  );
+  const existingAddUq = existingUniqueOps.find((op) => op.type === 'ADD_UNIQUE' && op.column === 'sku');
+  assert.ok(existingAddUq);
+  assert.equal((existingAddUq.preflightSql || []).length, 1);
+  assert.match(existingAddUq.preflightSql[0], /WHERE `sku` IS NOT NULL[\s\S]*GROUP BY `sku`[\s\S]*HAVING COUNT\(\*\) > 1/);
 
   const down = buildDownMigrationSql(ops, 'mysql');
   assert.match(down, /DROP INDEX `IX_widgets_name` ON `widgets`/);

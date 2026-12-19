@@ -294,7 +294,7 @@ async function main() {
     assert.match(syncedAfterRollback1, /CREATE_VIEW/);
     assert.match(runMigrationCli(workspace, connectionString, 'diff'), /Schema is in sync with database/);
 
-    // 3b. Live MySQL preflight verification: NULL / oversized / blocking data must abort before ALTER TABLE
+    // 3b. Live MySQL preflight verification: NULL / oversized / duplicate data must abort before ALTER TABLE
     const secondSqlPath = path.join(migrationsDir, secondFile);
     fs.unlinkSync(secondSqlPath);
     await database.$executeRawUnsafe(
@@ -304,7 +304,7 @@ async function main() {
       'model MyMigrateProbe {',
       '  id     INT          @id @default(autoincrement())',
       '  sku    VARCHAR(64)  @unique',
-      '  label  VARCHAR(20)',
+      '  label  VARCHAR(20)  @unique',
       '  active BOOLEAN      @default(true)',
       '  price  DECIMAL(10, 2) @default(0)',
       `  @@map("${tableName}")`,
@@ -320,6 +320,7 @@ async function main() {
     assert.match(preflightSql, /-- migrate:preflight/);
     assert.match(preflightSql, /contains NULL values/);
     assert.match(preflightSql, /longer than 20/);
+    assert.match(preflightSql, /has duplicate values for a UNIQUE constraint/);
 
     await assert.rejects(
       () => runMigrationCliAsync(workspace, connectionString, 'apply'),
@@ -333,6 +334,15 @@ async function main() {
     await assert.rejects(
       () => runMigrationCliAsync(workspace, connectionString, 'apply'),
       /an5 migration preflight failed:.*longer than 20/,
+    );
+    assert.match(runMigrationCli(workspace, connectionString, 'status'), /Applied migrations: 1/);
+
+    await database.$executeRawUnsafe(
+      `UPDATE \`${tableName}\` SET \`label\` = 'my-row-1' WHERE \`sku\` = 'sku-preflight-null'`,
+    );
+    await assert.rejects(
+      () => runMigrationCliAsync(workspace, connectionString, 'apply'),
+      /an5 migration preflight failed:.*has duplicate values for a UNIQUE constraint/,
     );
     assert.match(runMigrationCli(workspace, connectionString, 'status'), /Applied migrations: 1/);
 

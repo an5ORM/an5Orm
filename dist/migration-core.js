@@ -758,7 +758,7 @@ function buildCreateViewSql(model, provider = field_types_1.DEFAULT_PROVIDER) {
     const dialect = (0, dialect_1.dialectFor)(provider);
     return dialect.createView(quoteTableName(model.tableName, provider), (0, dialect_1.viewSqlBody)(model.viewSql));
 }
-function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_PROVIDER, allowDestructive = false) {
+function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_PROVIDER, allowDestructive = false, addedColumns = new Set()) {
     const dialect = (0, dialect_1.dialectFor)(provider);
     const existingIndexes = new Set((artifacts.indexes || []).map(name => name.toLowerCase()));
     const existingUniques = new Set((artifacts.uniqueConstraints || []).map(name => name.toLowerCase()));
@@ -783,7 +783,9 @@ function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_
                 sql: dialect.supportsNamedUniqueConstraint
                     ? dialect.addUniqueConstraint(quotedName, quotedTable, [quotedField])
                     : dialect.createUniqueIndex(quotedName, quotedTable, [quotedField]),
-                preflightSql: buildUniqueConstraintPreflightSql(model.tableName, [field.name], provider),
+                preflightSql: addedColumns.has(field.name.toLowerCase())
+                    ? []
+                    : buildUniqueConstraintPreflightSql(model.tableName, [field.name], provider),
             });
         }
     }
@@ -807,7 +809,9 @@ function buildIndexDiff(model, artifacts, ops, provider = field_types_1.DEFAULT_
                 sql: dialect.supportsNamedUniqueConstraint
                     ? dialect.addUniqueConstraint(quotedName, quotedTable, quotedFields)
                     : dialect.createUniqueIndex(quotedName, quotedTable, quotedFields),
-                preflightSql: buildUniqueConstraintPreflightSql(model.tableName, fields, provider),
+                preflightSql: fields.some(field => addedColumns.has(field.toLowerCase()))
+                    ? []
+                    : buildUniqueConstraintPreflightSql(model.tableName, fields, provider),
             });
         }
     }
@@ -1364,11 +1368,14 @@ async function generateDiff(schemaModels, dbTables, introspectTable, introspectA
                     : model.fields
                         .filter(field => field.isUnique && !field.isId && !existingColumns.has(field.name.toLowerCase()))
                         .map(field => field.uniqueName ?? fieldUniqueConstraintName(model, field));
+                const addedColumns = new Set(tableOps
+                    .filter(op => op.type === 'ADD_COLUMN' && op.column)
+                    .map(op => op.column.toLowerCase()));
                 buildIndexDiff(model, {
                     indexes: artifacts.indexes ?? [],
                     uniqueConstraints: [...(artifacts.uniqueConstraints ?? []), ...addedUniqueNames],
                     ...(artifacts.uniqueColumnSets !== undefined ? { uniqueColumnSets: artifacts.uniqueColumnSets } : {}),
-                }, tableOps, provider, allowDestructive);
+                }, tableOps, provider, allowDestructive, addedColumns);
             }
             if (allowDestructive) {
                 // Drop stale indexes and unique constraints before altering or dropping columns that back them.
