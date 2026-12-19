@@ -1029,9 +1029,12 @@ model Post {
 
   const dbCtxCs = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
   assertIncludes(dbCtxCs, 'public static string NormalizePostgres(string connectionString)');
+  assertIncludes(dbCtxCs, 'public static string NormalizeMysql(string connectionString)');
   assertIncludes(dbCtxCs, 'public static string NormalizeMssql(string connectionString)');
   assertIncludes(dbCtxCs, 'new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString))');
+  assertIncludes(dbCtxCs, 'new MySqlConnector.MySqlConnection(NormalizeMysql(connectionString))');
   assertIncludes(dbCtxCs, 'new Microsoft.Data.SqlClient.SqlConnection(NormalizeMssql(connectionString))');
+  assertIncludes(dbCtxCs, 'LIMIT 18446744073709551615');
   assertIncludes(dbCtxCs, 'INSERT INTO {quotedTable}');
   assertIncludes(dbCtxCs, 'UPDATE {quotedTable} SET');
   assertIncludes(dbCtxCs, 'DELETE FROM {quotedTable} WHERE {quotedIdCol} = @id');

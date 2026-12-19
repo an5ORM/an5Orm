@@ -454,6 +454,7 @@ namespace An5Orm
     {
         Mssql,
         Postgres,
+        Mysql,
         Sqlite
     }
 
@@ -476,7 +477,13 @@ namespace An5Orm
                 || cs.Contains("data source=") || cs.Contains("datasource=")
                 || cs.EndsWith(".db") || cs.EndsWith(".sqlite") || cs.EndsWith(".sqlite3"))
                 return An5Dialect.Sqlite;
-            if (cs.StartsWith("postgres://") || cs.StartsWith("postgresql://") || cs.Contains("host="))
+            if (cs.StartsWith("mysql://") || cs.StartsWith("mysql2://") || cs.StartsWith("mariadb://"))
+                return An5Dialect.Mysql;
+            if (cs.StartsWith("postgres://") || cs.StartsWith("postgresql://"))
+                return An5Dialect.Postgres;
+            if (cs.Contains("port=3306") || cs.Contains("allowpublickeyretrieval=") || cs.Contains("allowuservariables="))
+                return An5Dialect.Mysql;
+            if (cs.Contains("host="))
                 return An5Dialect.Postgres;
             return An5Dialect.Mssql;
         }
@@ -580,6 +587,108 @@ namespace An5Orm
                         parts.Add($"Application Name={QuoteConnValue(val)}");
                 }
             }
+
+            return string.Join(";", parts);
+        }
+
+        private static string MapMysqlSslMode(string val)
+        {
+            switch ((val ?? "").Trim().ToLowerInvariant())
+            {
+                case "disable":
+                case "disabled":
+                case "none":
+                    return "None";
+                case "prefer":
+                case "preferred":
+                    return "Preferred";
+                case "require":
+                case "required":
+                    return "Required";
+                case "verify-ca":
+                case "verifyca":
+                case "verify_ca":
+                    return "VerifyCA";
+                case "verify-full":
+                case "verify_identity":
+                case "verifyfull":
+                    return "VerifyFull";
+                default:
+                    return val;
+            }
+        }
+
+        /// <summary>
+        /// Converts a <c>mysql://</c>, <c>mysql2://</c>, or <c>mariadb://</c> URI
+        /// into a MySqlConnector keyword/value connection string while passing
+        /// ADO.NET keyword strings through.
+        /// </summary>
+        public static string NormalizeMysql(string connectionString)
+        {
+            var cs = (connectionString ?? "").Trim();
+            string normalizedUri = null;
+            if (cs.StartsWith("mysql://", StringComparison.OrdinalIgnoreCase))
+                normalizedUri = cs;
+            else if (cs.StartsWith("mysql2://", StringComparison.OrdinalIgnoreCase))
+                normalizedUri = "mysql://" + cs.Substring("mysql2://".Length);
+            else if (cs.StartsWith("mariadb://", StringComparison.OrdinalIgnoreCase))
+                normalizedUri = "mysql://" + cs.Substring("mariadb://".Length);
+            if (normalizedUri == null)
+                return cs;
+
+            var uri = new Uri(normalizedUri);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(uri.Host))
+                parts.Add($"Server={QuoteConnValue(uri.Host)}");
+            if (uri.Port > 0)
+                parts.Add($"Port={uri.Port}");
+
+            var db = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+            if (!string.IsNullOrEmpty(db))
+                parts.Add($"Database={QuoteConnValue(db)}");
+
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                var colon = uri.UserInfo.IndexOf(':');
+                if (colon >= 0)
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo.Substring(0, colon));
+                    var pass = Uri.UnescapeDataString(uri.UserInfo.Substring(colon + 1));
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"User Id={QuoteConnValue(user)}");
+                    parts.Add($"Password={QuoteConnValue(pass)}");
+                }
+                else
+                {
+                    var user = Uri.UnescapeDataString(uri.UserInfo);
+                    if (!string.IsNullOrEmpty(user)) parts.Add($"User Id={QuoteConnValue(user)}");
+                }
+            }
+
+            bool hasAllowPublicKeyRetrieval = false;
+            if (!string.IsNullOrEmpty(uri.Query))
+            {
+                foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    var rawKey = eq >= 0 ? pair.Substring(0, eq) : pair;
+                    var rawVal = eq >= 0 ? pair.Substring(eq + 1) : "";
+                    var key = Uri.UnescapeDataString(rawKey.Replace('+', ' ')).Trim().ToLowerInvariant();
+                    var val = Uri.UnescapeDataString(rawVal.Replace('+', ' ')).Trim();
+                    if ((key == "sslmode" || key == "ssl-mode") && val.Length > 0)
+                        parts.Add($"SslMode={QuoteConnValue(MapMysqlSslMode(val))}");
+                    else if (key == "allowpublickeyretrieval" && val.Length > 0)
+                    {
+                        hasAllowPublicKeyRetrieval = true;
+                        parts.Add($"AllowPublicKeyRetrieval={QuoteConnValue(val)}");
+                    }
+                    else if (key == "charset" && val.Length > 0)
+                        parts.Add($"CharSet={QuoteConnValue(val)}");
+                    else if ((key == "connect_timeout" || key == "connecttimeout" || key == "timeout") && val.Length > 0)
+                        parts.Add($"ConnectionTimeout={QuoteConnValue(val)}");
+                }
+            }
+            if (!hasAllowPublicKeyRetrieval)
+                parts.Add("AllowPublicKeyRetrieval=True");
 
             return string.Join(";", parts);
         }
@@ -696,6 +805,7 @@ namespace An5Orm
             DbConnection conn = dialect switch
             {
                 An5Dialect.Postgres => new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString)),
+                An5Dialect.Mysql => new MySqlConnector.MySqlConnection(NormalizeMysql(connectionString)),
                 An5Dialect.Sqlite => new Microsoft.Data.Sqlite.SqliteConnection(NormalizeSqlite(connectionString)),
                 _ => new Microsoft.Data.SqlClient.SqlConnection(NormalizeMssql(connectionString))
             };
@@ -774,6 +884,11 @@ namespace An5Orm
             var raw = StripSegmentWrapping(name);
             if (dialect == An5Dialect.Mssql)
                 return "[" + raw.Replace("]", "]]") + "]";
+            if (dialect == An5Dialect.Mysql)
+            {
+                var q = ((char)96).ToString();
+                return q + raw.Replace(q, q + q) + q;
+            }
             return "\\"" + raw.Replace("\\"", "\\"\\"") + "\\"";
         }
 
@@ -795,7 +910,7 @@ namespace An5Orm
                 if (seg.Length > 0) cleaned.Add(seg);
             }
             if (cleaned.Count == 0) return Quote(tableName ?? "", dialect);
-            if (dialect == An5Dialect.Sqlite && cleaned.Count == 2 && cleaned[0].Equals("dbo", StringComparison.OrdinalIgnoreCase))
+            if ((dialect == An5Dialect.Sqlite || dialect == An5Dialect.Mysql) && cleaned.Count == 2 && cleaned[0].Equals("dbo", StringComparison.OrdinalIgnoreCase))
                 cleaned.RemoveAt(0);
             return string.Join(".", cleaned.ConvertAll(p => Quote(p, dialect)));
         }
@@ -803,7 +918,7 @@ namespace An5Orm
         /// <summary>Schema-less engines have no dbo prefix on the generated table names.</summary>
         public static string TableName(string tableName, An5Dialect dialect)
         {
-            if (dialect != An5Dialect.Sqlite) return tableName;
+            if (dialect != An5Dialect.Sqlite && dialect != An5Dialect.Mysql) return tableName;
             if (tableName.StartsWith("dbo.", StringComparison.OrdinalIgnoreCase))
                 return tableName.Substring(4);
             return tableName;
@@ -2542,13 +2657,13 @@ ${(() => {
                 : "*";
             var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
             string query;
-            if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite)
+            if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite || Dialect == An5Dialect.Mysql)
             {
                 query = $"SELECT {cols} FROM {quotedTable}";
                 if (!string.IsNullOrEmpty(whereSql)) query += $" WHERE {whereSql}";
                 if (!string.IsNullOrEmpty(orderBySql)) query += $" {orderBySql}";
                 if (take.HasValue) query += $" LIMIT {take.Value}";
-                else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : " LIMIT ALL";
+                else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : (Dialect == An5Dialect.Mysql ? " LIMIT 18446744073709551615" : " LIMIT ALL");
                 if (skip.HasValue) query += $" OFFSET {skip.Value}";
             }
             else if (skip.HasValue)
@@ -3296,7 +3411,7 @@ ${(() => {
             //    and Postgres has pgvector; SQLite has no vector operator, so it is
             //    skipped outright rather than issuing SQL that can only fail and
             //    cost a round trip before falling through.
-            if (Dialect != An5Dialect.Sqlite)
+            if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Mssql)
             try
             {
                 var dim = vector.Count;
@@ -3505,10 +3620,10 @@ ${(() => {
             else if (skip.HasValue || take.HasValue) query += $" ORDER BY {string.Join(", ", byCols)}";
             if (skip.HasValue || take.HasValue)
             {
-                if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite)
+                if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite || Dialect == An5Dialect.Mysql)
                 {
                     if (take.HasValue) query += $" LIMIT {take.Value}";
-                    else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : " LIMIT ALL";
+                    else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : (Dialect == An5Dialect.Mysql ? " LIMIT 18446744073709551615" : " LIMIT ALL");
                     if (skip.HasValue) query += $" OFFSET {skip.Value}";
                 }
                 else
@@ -3669,10 +3784,10 @@ ${(() => {
             else if (skip.HasValue || take.HasValue) query += $" ORDER BY {string.Join(", ", byCols)}";
             if (skip.HasValue || take.HasValue)
             {
-                if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite)
+                if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite || Dialect == An5Dialect.Mysql)
                 {
                     if (take.HasValue) query += $" LIMIT {take.Value}";
-                    else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : " LIMIT ALL";
+                    else if (skip.HasValue) query += Dialect == An5Dialect.Sqlite ? " LIMIT -1" : (Dialect == An5Dialect.Mysql ? " LIMIT 18446744073709551615" : " LIMIT ALL");
                     if (skip.HasValue) query += $" OFFSET {skip.Value}";
                 }
                 else
