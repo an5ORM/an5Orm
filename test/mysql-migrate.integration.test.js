@@ -219,6 +219,8 @@ async function main() {
     assert.ok(secondFile);
     assert.notStrictEqual(secondFile, generated1[0]);
     const secondSql = fs.readFileSync(path.join(migrationsDir, secondFile), 'utf8');
+    assert.match(secondSql, /-- migrate:preflight/);
+    assert.match(secondSql, /_an5_fail[\s\S]*`label` IS NULL/);
     assert.match(secondSql, new RegExp(`ADD CONSTRAINT \`${mappedUq}\` UNIQUE \\(\`tag\`\\)`));
     assert.match(secondSql, new RegExp(`CREATE INDEX \`${mappedIx}\` ON \`${tableName}\` \\(\`code\`\\)`));
 
@@ -292,12 +294,62 @@ async function main() {
     assert.match(syncedAfterRollback1, /CREATE_VIEW/);
     assert.match(runMigrationCli(workspace, connectionString, 'diff'), /Schema is in sync with database/);
 
+    // 3b. Live MySQL preflight verification: NULL / oversized / blocking data must abort before ALTER TABLE
+    const secondSqlPath = path.join(migrationsDir, secondFile);
+    fs.unlinkSync(secondSqlPath);
+    await database.$executeRawUnsafe(
+      `INSERT INTO \`${tableName}\` (\`sku\`, \`label\`) VALUES ('sku-preflight-null', NULL)`,
+    );
+    fs.writeFileSync(path.join(schemaDir, 'Probe.an5'), [
+      'model MyMigrateProbe {',
+      '  id     INT          @id @default(autoincrement())',
+      '  sku    VARCHAR(64)  @unique',
+      '  label  VARCHAR(20)',
+      '  active BOOLEAN      @default(true)',
+      '  price  DECIMAL(10, 2) @default(0)',
+      `  @@map("${tableName}")`,
+      '  @@index([label])',
+      '}',
+      '',
+    ].join('\n'));
+    runMigrationCli(workspace, connectionString, 'generate');
+    const preflightFiles = fs.readdirSync(migrationsDir).filter((file) => file.endsWith('.sql')).sort();
+    assert.strictEqual(preflightFiles.length, 2);
+    const preflightFile = preflightFiles[1];
+    const preflightSql = fs.readFileSync(path.join(migrationsDir, preflightFile), 'utf8');
+    assert.match(preflightSql, /-- migrate:preflight/);
+    assert.match(preflightSql, /contains NULL values/);
+    assert.match(preflightSql, /longer than 20/);
+
+    await assert.rejects(
+      () => runMigrationCliAsync(workspace, connectionString, 'apply'),
+      /an5 migration preflight failed:.*contains NULL values/,
+    );
+    assert.match(runMigrationCli(workspace, connectionString, 'status'), /Applied migrations: 1/);
+
+    await database.$executeRawUnsafe(
+      `UPDATE \`${tableName}\` SET \`label\` = 'this-label-exceeds-twenty-chars' WHERE \`sku\` = 'sku-preflight-null'`,
+    );
+    await assert.rejects(
+      () => runMigrationCliAsync(workspace, connectionString, 'apply'),
+      /an5 migration preflight failed:.*longer than 20/,
+    );
+    assert.match(runMigrationCli(workspace, connectionString, 'status'), /Applied migrations: 1/);
+
+    await database.$executeRawUnsafe(
+      `UPDATE \`${tableName}\` SET \`label\` = 'ok-label' WHERE \`sku\` = 'sku-preflight-null'`,
+    );
+    runMigrationCli(workspace, connectionString, 'apply');
+    assert.match(runMigrationCli(workspace, connectionString, 'status'), /Applied migrations: 2/);
+    runMigrationCli(workspace, connectionString, 'rollback', '1');
+    fs.unlinkSync(path.join(migrationsDir, preflightFile));
+
     // 4. Roll back the initial migration completely using --to
     runMigrationCli(workspace, connectionString, 'rollback', '--to', generated1[0]);
     assert.strictEqual(await tableExists(database, tableName), false);
     const statusEmpty = runMigrationCli(workspace, connectionString, 'status');
     assert.match(statusEmpty, /Applied migrations: 0/);
-    assert.match(statusEmpty, /Pending migrations: 2/);
+    assert.match(statusEmpty, /Pending migrations: 1/);
 
     console.log('MySQL migration integration passed');
   } finally {

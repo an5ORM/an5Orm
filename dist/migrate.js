@@ -531,14 +531,24 @@ async function getAppliedMigrations(executor, options = {}) {
 async function executeBatches(executor, sql) {
     const units = migrationProvider === 'sqlite' || migrationProvider === 'mysql' ? (0, migration_core_1.splitSqlStatements)(sql) : (0, migration_core_1.splitSqlBatches)(sql);
     for (const batch of units) {
-        if (executor._executeRaw) {
-            await executor._executeRaw(batch);
+        try {
+            if (executor._executeRaw) {
+                await executor._executeRaw(batch);
+            }
+            else if (executor.$executeRawUnsafe) {
+                await executor.$executeRawUnsafe(batch);
+            }
+            else {
+                throw new Error('Migration executor does not support raw execution.');
+            }
         }
-        else if (executor.$executeRawUnsafe) {
-            await executor.$executeRawUnsafe(batch);
-        }
-        else {
-            throw new Error('Migration executor does not support raw execution.');
+        catch (err) {
+            const preflightMatch = batch.match(/\/\*\s*(an5 migration preflight failed:[\s\S]*?)\*\//);
+            if (preflightMatch) {
+                const detail = err instanceof Error ? err.message : String(err);
+                throw new Error(`${preflightMatch[1].trim()} (${detail})`);
+            }
+            throw err;
         }
     }
 }

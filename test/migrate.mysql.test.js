@@ -6,10 +6,13 @@ const path = require('node:path');
 
 const distRoot = path.join(__dirname, '..', 'dist');
 const {
+  buildAddColumnPreflightSql,
+  buildAlterColumnPreflightSql,
   buildCreateTableSql,
   buildCreateViewSql,
   buildDownMigrationSql,
   buildMigrationFile,
+  buildUniqueConstraintPreflightSql,
   formatDbColumnSqlType,
   generateColumnDiff,
   generateDiff,
@@ -138,7 +141,10 @@ test('MySQL diff emits ADD_COLUMN + ADD_UNIQUE, MODIFY COLUMN, and DROP INDEX ro
   const alterName = ops.find((op) => op.type === 'ALTER_COLUMN' && op.column === 'name');
   assert.ok(alterName);
   assert.equal(alterName.sql, 'ALTER TABLE `widgets` MODIFY COLUMN `name` VARCHAR(100) NOT NULL');
-  assert.deepEqual(alterName.preflightSql, []);
+  assert.equal((alterName.preflightSql || []).length, 2);
+  assert.match(alterName.preflightSql[0], /_an5_fail[\s\S]*WHERE `name` IS NULL[\s\S]*contains NULL values/);
+  assert.match(alterName.preflightSql[1], /_an5_fail[\s\S]*char_length\(`name`\) > 100[\s\S]*longer than 100/);
+  assert.doesNotMatch(alterName.preflightSql.join('\n'), /THROW|TRY_CONVERT|LEN\(|DO \$\$|COUNT_BIG|\[[^\]]+\]/);
   assert.ok((alterName.riskWarnings || []).length >= 2);
 
   const addCode = ops.find((op) => op.type === 'ADD_COLUMN' && op.column === 'code');
@@ -148,12 +154,16 @@ test('MySQL diff emits ADD_COLUMN + ADD_UNIQUE, MODIFY COLUMN, and DROP INDEX ro
   const addUniqueCode = ops.find((op) => op.type === 'ADD_UNIQUE' && op.column === 'code');
   assert.ok(addUniqueCode);
   assert.equal(addUniqueCode.sql, 'ALTER TABLE `widgets` ADD CONSTRAINT `UQ_widgets_code` UNIQUE (`code`)');
+  assert.equal((addUniqueCode.preflightSql || []).length, 1);
+  assert.match(addUniqueCode.preflightSql[0], /WHERE `code` IS NOT NULL[\s\S]*GROUP BY `code`[\s\S]*HAVING COUNT\(\*\) > 1/);
 
   const file = buildMigrationFile('2026-12-04T12-01-00', ops, 'mysql');
-  assert.equal(file.includes('-- migrate:preflight'), false);
+  assert.equal(file.includes('-- migrate:preflight'), true);
+  assert.ok(file.indexOf('-- migrate:preflight') < file.indexOf('-- migrate:up'));
   assert.match(file, /-- WARNING: Column size shrinks/);
   assert.match(file, /ALTER TABLE `widgets` MODIFY COLUMN `name` VARCHAR\(100\) NOT NULL;/);
   assert.match(file, /ALTER TABLE `widgets` ADD CONSTRAINT `UQ_widgets_code` UNIQUE \(`code`\);/);
+  assert.equal(splitSqlStatements(parseMigrationSections(file).preflight).length, 3);
 
   const down = buildDownMigrationSql(ops, 'mysql');
   assert.match(down, /DROP INDEX `IX_widgets_name` ON `widgets`/);
@@ -287,4 +297,38 @@ test('MySQL allowDestructive emits executable DROP statements in safe order', as
   assert.equal(ops[2].sql, 'ALTER TABLE `widgets` DROP COLUMN `old_col`');
   assert.equal(ops[3].sql, 'DROP VIEW IF EXISTS `legacy_view`');
   assert.equal(ops[4].sql, 'DROP TABLE `legacy_widgets`');
+});
+
+test('MySQL preflight helpers cover TEXT narrowing, VARBINARY shrinking, required ADD_COLUMN, and composite UNIQUE constraints', () => {
+  const textChecks = buildAlterColumnPreflightSql('widgets', 'bio', 'TEXT', 'VARCHAR(120)', false, false, 'mysql');
+  assert.equal(textChecks.length, 1);
+  assert.match(textChecks[0], /char_length\(`bio`\) > 120/);
+
+  const binChecks = buildAlterColumnPreflightSql('widgets', 'payload', 'VARBINARY(256)', 'VARBINARY(64)', false, false, 'mysql');
+  assert.equal(binChecks.length, 1);
+  assert.match(binChecks[0], /octet_length\(`payload`\) > 64/);
+
+  const addRequired = buildAddColumnPreflightSql('widgets', {
+    name: 'owner_id',
+    sqlType: 'INT',
+    isOptional: false,
+    isId: false,
+    isUnique: false,
+  }, 'mysql');
+  assert.equal(addRequired.length, 1);
+  assert.match(addRequired[0], /EXISTS \(SELECT 1 FROM `widgets`\)/);
+
+  const addOptionalUnique = buildAddColumnPreflightSql('widgets', {
+    name: 'code',
+    sqlType: 'VARCHAR(32)',
+    isOptional: true,
+    isId: false,
+    isUnique: true,
+  }, 'mysql');
+  assert.deepEqual(addOptionalUnique, []);
+
+  const compositeUnique = buildUniqueConstraintPreflightSql('widgets', ['tenant_id', 'slug'], 'mysql');
+  assert.equal(compositeUnique.length, 1);
+  assert.match(compositeUnique[0], /WHERE `tenant_id` IS NOT NULL AND `slug` IS NOT NULL[\s\S]*GROUP BY `tenant_id`, `slug`[\s\S]*HAVING COUNT\(\*\) > 1/);
+  assert.doesNotMatch(compositeUnique[0], /COUNT_BIG|THROW|DO \$\$/);
 });

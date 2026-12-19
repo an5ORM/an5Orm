@@ -443,37 +443,50 @@ function buildAlterColumnWarnings(previousSqlType, nextSqlType, previousNullable
     }
     return warnings;
 }
+function buildPreflightGuardSql(provider, condition, message) {
+    if (provider === 'mssql') {
+        return `IF ${condition}\n  THROW 51000, 'an5 migration preflight failed: ${escapeSqlString(message)}', 1`;
+    }
+    if (provider === 'mysql') {
+        const safeComment = message.replace(/\*\//g, '* /');
+        return [
+            'SELECT (',
+            '  SELECT _an5_fail.x',
+            '  FROM (SELECT 1 AS x UNION ALL SELECT 2 AS x) AS _an5_fail',
+            `  WHERE ${condition}`,
+            `) /* an5 migration preflight failed: ${safeComment} */`,
+        ].join('\n');
+    }
+    return `DO $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'an5 migration preflight failed: ${escapeSqlString(message)}'; END IF; END $$`;
+}
 function buildAlterColumnPreflightSql(tableName, columnName, previousSqlType, nextSqlType, previousNullable, nextNullable, provider = field_types_1.DEFAULT_PROVIDER) {
     const checks = [];
-    if (provider === 'sqlite' || provider === 'mysql')
+    if (provider === 'sqlite')
         return checks;
     const table = quoteTableName(tableName, provider);
     const col = quoteColumnName(columnName, provider);
     const label = `${tableName}.${columnName}`;
     const previous = parseTypeArgs(previousSqlType);
     const next = parseTypeArgs(nextSqlType);
-    const guardedCheck = (condition, message) => {
-        if (provider === 'mssql') {
-            return `IF ${condition}\n  THROW 51000, 'an5 migration preflight failed: ${escapeSqlString(message)}', 1`;
-        }
-        return `DO $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'an5 migration preflight failed: ${escapeSqlString(message)}'; END IF; END $$`;
-    };
+    const guardedCheck = (condition, message) => buildPreflightGuardSql(provider, condition, message);
     if (previousNullable && !nextNullable) {
         checks.push(guardedCheck(`EXISTS (SELECT 1 FROM ${table} WHERE ${col} IS NULL)`, `${label} contains NULL values.`));
     }
     const previousSize = numericArg(previous.args[0]);
     const nextSize = numericArg(next.args[0]);
     const stringTypes = new Set(['NVARCHAR', 'NCHAR', 'VARCHAR', 'CHAR']);
+    const unboundedTextTypes = new Set(['TEXT', 'TINYTEXT', 'MEDIUMTEXT', 'LONGTEXT']);
     const binaryTypes = new Set(['VARBINARY', 'BINARY']);
-    if (previous.base === next.base && stringTypes.has(previous.base)) {
-        if ((previousSize === 'MAX' && typeof nextSize === 'number') || (typeof previousSize === 'number' && typeof nextSize === 'number' && nextSize < previousSize)) {
-            const length = provider === 'postgres' ? `char_length(${col})` : `LEN(${col})`;
-            checks.push(guardedCheck(`EXISTS (SELECT 1 FROM ${table} WHERE ${col} IS NOT NULL AND ${length} > ${nextSize})`, `${label} has values longer than ${nextSize}.`));
-        }
+    const lengthFn = provider === 'postgres' || provider === 'mysql' ? `char_length(${col})` : `LEN(${col})`;
+    const narrowsString = (previous.base === next.base && stringTypes.has(previous.base) &&
+        ((previousSize === 'MAX' && typeof nextSize === 'number') || (typeof previousSize === 'number' && typeof nextSize === 'number' && nextSize < previousSize)))
+        || ((provider === 'mysql' || provider === 'postgres') && unboundedTextTypes.has(previous.base) && stringTypes.has(next.base) && typeof nextSize === 'number');
+    if (narrowsString && typeof nextSize === 'number') {
+        checks.push(guardedCheck(`EXISTS (SELECT 1 FROM ${table} WHERE ${col} IS NOT NULL AND ${lengthFn} > ${nextSize})`, `${label} has values longer than ${nextSize}.`));
     }
     if (previous.base === next.base && binaryTypes.has(previous.base)) {
         if ((previousSize === 'MAX' && typeof nextSize === 'number') || (typeof previousSize === 'number' && typeof nextSize === 'number' && nextSize < previousSize)) {
-            const length = provider === 'postgres' ? `octet_length(${col})` : `DATALENGTH(${col})`;
+            const length = provider === 'postgres' || provider === 'mysql' ? `octet_length(${col})` : `DATALENGTH(${col})`;
             checks.push(guardedCheck(`EXISTS (SELECT 1 FROM ${table} WHERE ${col} IS NOT NULL AND ${length} > ${nextSize})`, `${label} has binary values longer than ${nextSize} bytes.`));
         }
     }
@@ -493,47 +506,38 @@ function buildAlterColumnPreflightSql(tableName, columnName, previousSqlType, ne
 }
 function buildAddColumnPreflightSql(tableName, field, provider = field_types_1.DEFAULT_PROVIDER) {
     const checks = [];
-    if (provider === 'sqlite' || provider === 'mysql')
+    if (provider === 'sqlite')
         return checks;
     const table = quoteTableName(tableName, provider);
     const label = `${tableName}.${field.name}`;
-    const guardedCheck = (condition, message) => {
-        if (provider === 'mssql') {
-            return `IF ${condition}\n  THROW 51000, 'an5 migration preflight failed: ${escapeSqlString(message)}', 1`;
-        }
-        return `DO $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'an5 migration preflight failed: ${escapeSqlString(message)}'; END IF; END $$`;
-    };
     if (!field.isOptional && !field.defaultValue && !field.isId) {
-        checks.push(guardedCheck(`EXISTS (SELECT 1 FROM ${table})`, `${label} is NOT NULL without a default on a non-empty table.`));
+        checks.push(buildPreflightGuardSql(provider, `EXISTS (SELECT 1 FROM ${table})`, `${label} is NOT NULL without a default on a non-empty table.`));
     }
     if (provider === 'mssql' && field.isUnique && !field.isId) {
         const count = 'COUNT_BIG(*)';
-        checks.push(guardedCheck(`(SELECT ${count} FROM ${table}) > 1`, `${label} is a new UNIQUE column; existing rows would receive duplicate NULL values.`));
+        checks.push(buildPreflightGuardSql(provider, `(SELECT ${count} FROM ${table}) > 1`, `${label} is a new UNIQUE column; existing rows would receive duplicate NULL values.`));
     }
     return checks;
 }
 function buildUniqueConstraintPreflightSql(tableName, fields, provider = field_types_1.DEFAULT_PROVIDER) {
-    if (fields.length === 0 || provider === 'sqlite' || provider === 'mysql')
+    if (fields.length === 0 || provider === 'sqlite')
         return [];
     const table = quoteTableName(tableName, provider);
     const columns = fields.map(field => quoteColumnName(field, provider));
     const columnsSql = columns.join(', ');
     const label = `${tableName}.${fields.join(',')}`;
-    const where = provider === 'postgres'
+    const where = provider === 'postgres' || provider === 'mysql'
         ? `WHERE ${columns.map(column => `${column} IS NOT NULL`).join(' AND ')}`
         : '';
+    const countExpr = provider === 'mssql' ? 'COUNT_BIG(*)' : 'COUNT(*)';
     const condition = `EXISTS (
   SELECT 1
   FROM ${table}
   ${where}
   GROUP BY ${columnsSql}
-  HAVING COUNT_BIG(*) > 1
+  HAVING ${countExpr} > 1
 )`;
-    if (provider === 'mssql') {
-        return [`IF ${condition}
-  THROW 51000, 'an5 migration preflight failed: ${escapeSqlString(`${label} has duplicate values for a UNIQUE constraint.`)}', 1`];
-    }
-    return [`DO $$ BEGIN IF ${condition.replace('COUNT_BIG(*)', 'COUNT(*)')} THEN RAISE EXCEPTION 'an5 migration preflight failed: ${escapeSqlString(`${label} has duplicate values for a UNIQUE constraint.`)}'; END IF; END $$`];
+    return [buildPreflightGuardSql(provider, condition, `${label} has duplicate values for a UNIQUE constraint.`)];
 }
 /**
  * Reads a `.an5` schema into models to compare against the database.
