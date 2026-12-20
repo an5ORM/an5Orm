@@ -134,11 +134,38 @@ export declare function snapshotMigrationTables(options: SnapshotMigrationTables
  * `compress` is set). Pages are written incrementally without buffering every table in memory.
  */
 export declare function snapshotDatabaseTables(options: SnapshotDatabaseTablesOptions): Promise<SnapshotMigrationTablesResult>;
+interface StreamedSnapshotTableMeta {
+    key: string;
+    table: string;
+    rowCount: number;
+    actualRowCount: number;
+    truncated: boolean;
+    skipped?: boolean | undefined;
+    error?: string | undefined;
+}
+/**
+ * Streams row objects for a single table from a `.json` or `.json.gz` logical
+ * snapshot without retaining the rest of the file or previous rows in memory.
+ */
+export declare function streamSnapshotTableRows(fullPath: string, targetTable: string, onRow: (row: Record<string, unknown>) => Promise<void> | void): Promise<number>;
 /**
  * Lists saved logical JSON / gzip snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
  * When `provider` is passed, only snapshots belonging to that provider are returned.
  */
 export declare function listDataSnapshots(rootDir?: string, provider?: Provider): DataSnapshotEntry[];
+/**
+ * Lists saved logical JSON / gzip snapshot files inside `<rootDir>/.an5/snapshots/`, newest first,
+ * streaming metadata from both `.json` and `.json.gz` dumps without whole-file `gunzipSync`/`JSON.parse`.
+ */
+export declare function listDataSnapshotsAsync(rootDir?: string, provider?: Provider): Promise<DataSnapshotEntry[]>;
+/**
+ * Resolves either a named logical snapshot or the newest snapshot for `provider` by
+ * streaming only its metadata (`O(tables)` memory regardless of row payload size).
+ */
+export declare function resolveDataSnapshotMetadataAsync(provider: Provider, snapshotName?: string, rootDir?: string): Promise<{
+    entry: DataSnapshotEntry;
+    tables: Record<string, StreamedSnapshotTableMeta>;
+}>;
 /**
  * Safely reads and validates a logical JSON or `.json.gz` snapshot file by filename only (rejecting path traversal).
  */
@@ -162,3 +189,4 @@ export declare function restoreDataSnapshot(options: RestoreDataSnapshotOptions)
  * before mutating the database, while allowing `--yes`/`-y` or non-interactive scripts to proceed.
  */
 export declare function confirmDestructiveMigration(options: DestructiveConfirmationOptions): Promise<boolean>;
+export {};

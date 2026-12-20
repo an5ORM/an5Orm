@@ -11,7 +11,10 @@ exports.buildPagedSelectSql = buildPagedSelectSql;
 exports.decodeSnapshotValue = decodeSnapshotValue;
 exports.snapshotMigrationTables = snapshotMigrationTables;
 exports.snapshotDatabaseTables = snapshotDatabaseTables;
+exports.streamSnapshotTableRows = streamSnapshotTableRows;
 exports.listDataSnapshots = listDataSnapshots;
+exports.listDataSnapshotsAsync = listDataSnapshotsAsync;
+exports.resolveDataSnapshotMetadataAsync = resolveDataSnapshotMetadataAsync;
 exports.readDataSnapshot = readDataSnapshot;
 exports.resolveDataSnapshot = resolveDataSnapshot;
 exports.restoreDataSnapshot = restoreDataSnapshot;
@@ -19,6 +22,7 @@ exports.confirmDestructiveMigration = confirmDestructiveMigration;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const promises_1 = __importDefault(require("readline/promises"));
+const string_decoder_1 = require("string_decoder");
 const zlib_1 = __importDefault(require("zlib"));
 const cleanup_core_1 = require("./cleanup-core");
 const dialect_1 = require("./generator/src/dialect");
@@ -451,6 +455,485 @@ async function snapshotDatabaseTables(options) {
         ...(compress ? { compressed: true } : {}),
     };
 }
+function resolveSnapshotFilePathSync(fileName, rootDir = process.cwd()) {
+    const trimmed = fileName.trim();
+    if (!trimmed ||
+        trimmed.startsWith('-') ||
+        trimmed.includes('/') ||
+        trimmed.includes('\\') ||
+        trimmed.includes('..') ||
+        (!trimmed.endsWith('.json') && !trimmed.endsWith('.json.gz'))) {
+        throw new Error('Data snapshot name must be a .json or .json.gz filename inside .an5/snapshots without path separators.');
+    }
+    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
+    const fullPath = path_1.default.join(snapDir, trimmed);
+    if (!fs_1.default.existsSync(fullPath) || !fs_1.default.statSync(fullPath).isFile()) {
+        throw new Error(`Data snapshot not found in .an5/snapshots: ${trimmed}`);
+    }
+    return { trimmed, fullPath };
+}
+/**
+ * Incremental SAX-style JSON scanner for AN5 logical snapshots.
+ * Reads header and per-table metadata in O(tables) memory and, when `targetTable`
+ * is specified, parses and yields rows one object at a time without buffering
+ * other tables or prior rows.
+ */
+class SnapshotJsonParser {
+    constructor(targetTable) {
+        this.frames = [];
+        this.meta = {};
+        this.tablesMeta = {};
+        this.pendingRows = [];
+        this.readingKey = null;
+        this.activeValue = null;
+        this.sawRoot = false;
+        this.rootClosed = false;
+        this.seenBomCheck = false;
+        this.targetTable = targetTable;
+    }
+    drainRows() {
+        if (this.pendingRows.length === 0)
+            return [];
+        const batch = this.pendingRows;
+        this.pendingRows = [];
+        return batch;
+    }
+    top() {
+        return this.frames[this.frames.length - 1];
+    }
+    finishActiveValue(raw) {
+        const frame = this.top();
+        if (!frame) {
+            throw new Error('Invalid AN5 logical data snapshot file: unexpected value outside root object.');
+        }
+        if (frame.kind === 'rowsArray') {
+            frame.tableObj.meta.actualRowCount += 1;
+            if (frame.isTarget) {
+                const parsedRow = JSON.parse(raw);
+                if (!parsedRow || typeof parsedRow !== 'object' || Array.isArray(parsedRow)) {
+                    throw new Error('Invalid AN5 logical data snapshot file: row entry must be a JSON object.');
+                }
+                this.pendingRows.push(parsedRow);
+            }
+            frame.step = 'afterItem';
+            return;
+        }
+        const key = frame.pendingKey;
+        if (key !== undefined) {
+            const parsedVal = JSON.parse(raw);
+            if (frame.kind === 'root') {
+                this.meta[key] = parsedVal;
+            }
+            else if (frame.kind === 'tableObj') {
+                if (key === 'table' && typeof parsedVal === 'string') {
+                    frame.meta.table = parsedVal;
+                }
+                else if (key === 'rowCount' && typeof parsedVal === 'number') {
+                    frame.meta.rowCount = parsedVal;
+                }
+                else if (key === 'truncated' && typeof parsedVal === 'boolean') {
+                    frame.meta.truncated = parsedVal;
+                }
+                else if (key === 'skipped' && typeof parsedVal === 'boolean') {
+                    frame.meta.skipped = parsedVal;
+                }
+                else if (key === 'error' && typeof parsedVal === 'string') {
+                    frame.meta.error = parsedVal;
+                }
+            }
+        }
+        frame.step = 'afterValue';
+    }
+    completeKey(rawKey) {
+        const frame = this.top();
+        if (!frame || frame.kind === 'rowsArray') {
+            throw new Error('Invalid AN5 logical data snapshot file: unexpected object key.');
+        }
+        frame.pendingKey = JSON.parse(rawKey);
+        frame.step = 'colon';
+    }
+    startValue(ch, frame) {
+        if (frame.kind === 'root' && frame.pendingKey === 'tables') {
+            if (ch !== '{') {
+                throw new Error('Invalid AN5 logical data snapshot file: tables must be a JSON object.');
+            }
+            this.frames.push({ kind: 'tables', step: 'keyOrEnd' });
+            return;
+        }
+        if (frame.kind === 'tables') {
+            if (ch !== '{') {
+                throw new Error('Invalid AN5 logical data snapshot file: table entry must be a JSON object.');
+            }
+            const key = frame.pendingKey ?? '';
+            this.frames.push({
+                kind: 'tableObj',
+                step: 'keyOrEnd',
+                tableKey: key,
+                meta: {
+                    key,
+                    table: key,
+                    rowCount: 0,
+                    actualRowCount: 0,
+                    truncated: false,
+                },
+            });
+            return;
+        }
+        if (frame.kind === 'tableObj' && frame.pendingKey === 'rows') {
+            if (ch !== '[') {
+                throw new Error('Invalid AN5 logical data snapshot file: table rows must be a JSON array.');
+            }
+            const isTarget = this.targetTable !== undefined &&
+                (frame.tableKey === this.targetTable || frame.meta.table === this.targetTable);
+            this.frames.push({
+                kind: 'rowsArray',
+                step: 'itemOrEnd',
+                tableObj: frame,
+                isTarget,
+            });
+            return;
+        }
+        const keep = frame.kind !== 'rowsArray' || frame.isTarget;
+        if (ch === '{' || ch === '[') {
+            this.activeValue = {
+                mode: 'compound',
+                depth: 1,
+                inString: false,
+                escaped: false,
+                keep,
+                buf: keep ? ch : '',
+            };
+        }
+        else if (ch === '"') {
+            this.activeValue = {
+                mode: 'string',
+                escaped: false,
+                keep,
+                buf: keep ? ch : '',
+            };
+        }
+        else if (ch === '-' || (ch >= '0' && ch <= '9') || ch === 't' || ch === 'f' || ch === 'n') {
+            this.activeValue = {
+                mode: 'primitive',
+                keep,
+                buf: keep ? ch : '',
+            };
+        }
+        else {
+            throw new Error(`Invalid AN5 logical data snapshot file: unexpected value token "${ch}".`);
+        }
+    }
+    handleTokenChar(ch) {
+        const isWs = ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
+        if (isWs)
+            return;
+        const frame = this.top();
+        if (!frame) {
+            if (!this.sawRoot && ch === '{') {
+                this.sawRoot = true;
+                this.frames.push({ kind: 'root', step: 'keyOrEnd' });
+                return;
+            }
+            throw new Error('Invalid AN5 logical data snapshot file: unexpected trailing or root token.');
+        }
+        if (frame.kind === 'rowsArray') {
+            if (frame.step === 'itemOrEnd') {
+                if (ch === ']') {
+                    this.frames.pop();
+                    frame.tableObj.step = 'afterValue';
+                    return;
+                }
+                this.startValue(ch, frame);
+                return;
+            }
+            if (frame.step === 'item') {
+                this.startValue(ch, frame);
+                return;
+            }
+            if (ch === ',') {
+                frame.step = 'item';
+                return;
+            }
+            if (ch === ']') {
+                this.frames.pop();
+                frame.tableObj.step = 'afterValue';
+                return;
+            }
+            throw new Error(`Invalid AN5 logical data snapshot file: expected "," or "]" in rows array, found "${ch}".`);
+        }
+        if (frame.step === 'keyOrEnd' || frame.step === 'key') {
+            if (ch === '}' && frame.step === 'keyOrEnd') {
+                this.popObjectFrame(frame);
+                return;
+            }
+            if (ch === '"') {
+                this.readingKey = { escaped: false, buf: '"' };
+                return;
+            }
+            throw new Error(`Invalid AN5 logical data snapshot file: expected object key, found "${ch}".`);
+        }
+        if (frame.step === 'colon') {
+            if (ch === ':') {
+                frame.step = 'value';
+                return;
+            }
+            throw new Error(`Invalid AN5 logical data snapshot file: expected ":", found "${ch}".`);
+        }
+        if (frame.step === 'value') {
+            this.startValue(ch, frame);
+            return;
+        }
+        // afterValue
+        if (ch === ',') {
+            frame.step = 'key';
+            return;
+        }
+        if (ch === '}') {
+            this.popObjectFrame(frame);
+            return;
+        }
+        throw new Error(`Invalid AN5 logical data snapshot file: expected "," or "}", found "${ch}".`);
+    }
+    popObjectFrame(frame) {
+        this.frames.pop();
+        if (frame.kind === 'root') {
+            this.rootClosed = true;
+            return;
+        }
+        if (frame.kind === 'tables') {
+            const parent = this.top();
+            if (parent && parent.kind === 'root')
+                parent.step = 'afterValue';
+            return;
+        }
+        if (frame.kind === 'tableObj') {
+            this.tablesMeta[frame.meta.table] = frame.meta;
+            const parent = this.top();
+            if (parent && parent.kind === 'tables')
+                parent.step = 'afterValue';
+        }
+    }
+    pushText(chunk) {
+        let startIdx = 0;
+        if (!this.seenBomCheck && chunk.length > 0) {
+            this.seenBomCheck = true;
+            if (chunk.charCodeAt(0) === 0xfeff) {
+                startIdx = 1;
+            }
+        }
+        for (let i = startIdx; i < chunk.length; i += 1) {
+            const ch = chunk[i];
+            if (this.readingKey) {
+                this.readingKey.buf += ch;
+                if (this.readingKey.escaped) {
+                    this.readingKey.escaped = false;
+                }
+                else if (ch === '\\') {
+                    this.readingKey.escaped = true;
+                }
+                else if (ch === '"') {
+                    const rawKey = this.readingKey.buf;
+                    this.readingKey = null;
+                    this.completeKey(rawKey);
+                }
+                continue;
+            }
+            if (this.activeValue) {
+                const val = this.activeValue;
+                if (val.mode === 'compound') {
+                    if (val.keep)
+                        val.buf += ch;
+                    if (val.inString) {
+                        if (val.escaped)
+                            val.escaped = false;
+                        else if (ch === '\\')
+                            val.escaped = true;
+                        else if (ch === '"')
+                            val.inString = false;
+                    }
+                    else if (ch === '"') {
+                        val.inString = true;
+                    }
+                    else if (ch === '{' || ch === '[') {
+                        val.depth += 1;
+                    }
+                    else if (ch === '}' || ch === ']') {
+                        val.depth -= 1;
+                        if (val.depth === 0) {
+                            this.activeValue = null;
+                            this.finishActiveValue(val.buf);
+                        }
+                    }
+                    continue;
+                }
+                if (val.mode === 'string') {
+                    if (val.keep)
+                        val.buf += ch;
+                    if (val.escaped)
+                        val.escaped = false;
+                    else if (ch === '\\')
+                        val.escaped = true;
+                    else if (ch === '"') {
+                        this.activeValue = null;
+                        this.finishActiveValue(val.buf);
+                    }
+                    continue;
+                }
+                // primitive
+                if (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t' || ch === ',' || ch === '}' || ch === ']') {
+                    this.activeValue = null;
+                    this.finishActiveValue(val.buf);
+                    this.handleTokenChar(ch);
+                }
+                else if (val.keep) {
+                    val.buf += ch;
+                }
+                continue;
+            }
+            this.handleTokenChar(ch);
+        }
+    }
+    finish() {
+        if (this.activeValue?.mode === 'primitive') {
+            const val = this.activeValue;
+            this.activeValue = null;
+            this.finishActiveValue(val.buf);
+        }
+        if (this.readingKey || this.activeValue || !this.rootClosed || this.frames.length > 0) {
+            throw new Error('Invalid AN5 logical data snapshot file: unexpected end of JSON stream.');
+        }
+        const version = this.meta.version;
+        const provider = this.meta.provider;
+        if (version !== 1 || typeof provider !== 'string' || !this.sawRoot) {
+            throw new Error('Invalid AN5 logical data snapshot file: missing version or provider.');
+        }
+        const entries = Object.values(this.tablesMeta);
+        const totalRows = entries.reduce((sum, table) => sum + (table.rowCount > 0 ? table.rowCount : table.actualRowCount), 0);
+        const truncatedTables = entries.filter(table => table.truncated).map(table => table.table);
+        return {
+            version: 1,
+            provider: provider,
+            action: (typeof this.meta.action === 'string' ? this.meta.action : 'dump'),
+            tableCount: entries.length,
+            totalRows,
+            truncatedTables,
+            tables: this.tablesMeta,
+        };
+    }
+}
+function summarizeSnapshotFileSync(fullPath) {
+    if (isCompressedSnapshotFile(fullPath)) {
+        try {
+            const compressed = fs_1.default.readFileSync(fullPath);
+            const parser = new SnapshotJsonParser();
+            parser.pushText(zlib_1.default.gunzipSync(compressed).toString('utf8'));
+            return parser.finish();
+        }
+        catch {
+            return undefined;
+        }
+    }
+    let fd;
+    try {
+        fd = fs_1.default.openSync(fullPath, 'r');
+        const parser = new SnapshotJsonParser();
+        const decoder = new string_decoder_1.StringDecoder('utf8');
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        while (true) {
+            const bytesRead = fs_1.default.readSync(fd, buf, 0, buf.length, null);
+            if (bytesRead === 0)
+                break;
+            parser.pushText(decoder.write(buf.subarray(0, bytesRead)));
+        }
+        const tail = decoder.end();
+        if (tail)
+            parser.pushText(tail);
+        return parser.finish();
+    }
+    catch {
+        return undefined;
+    }
+    finally {
+        if (fd !== undefined) {
+            try {
+                fs_1.default.closeSync(fd);
+            }
+            catch {
+                // Ignore close error.
+            }
+        }
+    }
+}
+async function openDecodedSnapshotStream(fullPath) {
+    const fileStream = fs_1.default.createReadStream(fullPath, { highWaterMark: 64 * 1024 });
+    if (!isCompressedSnapshotFile(fullPath)) {
+        return {
+            readable: fileStream,
+            cleanup: () => fileStream.destroy(),
+        };
+    }
+    const gunzip = zlib_1.default.createGunzip();
+    fileStream.on('error', (err) => gunzip.destroy(err));
+    fileStream.pipe(gunzip);
+    return {
+        readable: gunzip,
+        cleanup: () => {
+            fileStream.destroy();
+            gunzip.destroy();
+        },
+    };
+}
+async function inspectSnapshotMetadataStream(fullPath) {
+    const { readable, cleanup } = await openDecodedSnapshotStream(fullPath);
+    const parser = new SnapshotJsonParser();
+    const decoder = new string_decoder_1.StringDecoder('utf8');
+    try {
+        for await (const rawChunk of readable) {
+            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+            parser.pushText(decoder.write(chunk));
+        }
+        const tail = decoder.end();
+        if (tail)
+            parser.pushText(tail);
+        return parser.finish();
+    }
+    finally {
+        cleanup();
+    }
+}
+/**
+ * Streams row objects for a single table from a `.json` or `.json.gz` logical
+ * snapshot without retaining the rest of the file or previous rows in memory.
+ */
+async function streamSnapshotTableRows(fullPath, targetTable, onRow) {
+    const { readable, cleanup } = await openDecodedSnapshotStream(fullPath);
+    const parser = new SnapshotJsonParser(targetTable);
+    const decoder = new string_decoder_1.StringDecoder('utf8');
+    let streamed = 0;
+    try {
+        for await (const rawChunk of readable) {
+            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+            parser.pushText(decoder.write(chunk));
+            for (const row of parser.drainRows()) {
+                await onRow(row);
+                streamed += 1;
+            }
+        }
+        const tail = decoder.end();
+        if (tail) {
+            parser.pushText(tail);
+            for (const row of parser.drainRows()) {
+                await onRow(row);
+                streamed += 1;
+            }
+        }
+        parser.finish();
+        return streamed;
+    }
+    finally {
+        cleanup();
+    }
+}
 function readSnapshotJsonText(fullPath) {
     if (isCompressedSnapshotFile(fullPath)) {
         return zlib_1.default.gunzipSync(fs_1.default.readFileSync(fullPath)).toString('utf8');
@@ -458,25 +941,16 @@ function readSnapshotJsonText(fullPath) {
     return fs_1.default.readFileSync(fullPath, 'utf8');
 }
 function summarizeSnapshotFile(fullPath) {
-    try {
-        const parsed = JSON.parse(readSnapshotJsonText(fullPath));
-        if (!parsed || parsed.version !== 1 || typeof parsed.provider !== 'string' || !parsed.tables || typeof parsed.tables !== 'object') {
-            return undefined;
-        }
-        const entries = Object.values(parsed.tables);
-        const totalRows = entries.reduce((sum, table) => sum + (typeof table?.rowCount === 'number' ? table.rowCount : 0), 0);
-        const truncatedTables = entries.filter(table => table?.truncated).map(table => table.table);
-        return {
-            provider: parsed.provider,
-            action: (parsed.action ?? 'dump'),
-            tableCount: entries.length,
-            totalRows,
-            truncatedTables,
-        };
-    }
-    catch {
+    const summary = summarizeSnapshotFileSync(fullPath);
+    if (!summary)
         return undefined;
-    }
+    return {
+        provider: summary.provider,
+        action: summary.action,
+        tableCount: summary.tableCount,
+        totalRows: summary.totalRows,
+        truncatedTables: summary.truncatedTables,
+    };
 }
 /**
  * Lists saved logical JSON / gzip snapshot files inside `<rootDir>/.an5/snapshots/`, newest first.
@@ -513,23 +987,107 @@ function listDataSnapshots(rootDir = process.cwd(), provider) {
     return entries;
 }
 /**
+ * Lists saved logical JSON / gzip snapshot files inside `<rootDir>/.an5/snapshots/`, newest first,
+ * streaming metadata from both `.json` and `.json.gz` dumps without whole-file `gunzipSync`/`JSON.parse`.
+ */
+async function listDataSnapshotsAsync(rootDir = process.cwd(), provider) {
+    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
+    if (!fs_1.default.existsSync(snapDir) || !fs_1.default.statSync(snapDir).isDirectory()) {
+        return [];
+    }
+    const names = fs_1.default
+        .readdirSync(snapDir)
+        .filter(isDataSnapshotFileName)
+        .sort((a, b) => extractSnapshotSortKey(b).localeCompare(extractSnapshotSortKey(a)));
+    const entries = [];
+    for (const fileName of names) {
+        const fullPath = path_1.default.join(snapDir, fileName);
+        const stat = fs_1.default.statSync(fullPath);
+        if (!stat.isFile())
+            continue;
+        let summary;
+        try {
+            summary = await inspectSnapshotMetadataStream(fullPath);
+        }
+        catch {
+            summary = undefined;
+        }
+        if (provider && summary?.provider !== provider)
+            continue;
+        entries.push({
+            fileName,
+            relativePath: path_1.default.relative(rootDir, fullPath),
+            fullPath,
+            sizeBytes: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+            ...(isCompressedSnapshotFile(fileName) ? { compressed: true } : {}),
+            ...(summary
+                ? {
+                    provider: summary.provider,
+                    action: summary.action,
+                    tableCount: summary.tableCount,
+                    totalRows: summary.totalRows,
+                    truncatedTables: summary.truncatedTables,
+                }
+                : {}),
+        });
+    }
+    return entries;
+}
+/**
+ * Resolves either a named logical snapshot or the newest snapshot for `provider` by
+ * streaming only its metadata (`O(tables)` memory regardless of row payload size).
+ */
+async function resolveDataSnapshotMetadataAsync(provider, snapshotName, rootDir = process.cwd()) {
+    const providerLabel = field_types_1.PROVIDER_LABELS[provider] ?? provider;
+    if (snapshotName === undefined) {
+        const entries = await listDataSnapshotsAsync(rootDir, provider);
+        const latest = entries[0];
+        if (!latest) {
+            throw new Error(`No logical data snapshots found for ${providerLabel} in .an5/snapshots.`);
+        }
+        let summary;
+        try {
+            summary = await inspectSnapshotMetadataStream(latest.fullPath);
+        }
+        catch {
+            throw new Error(`Invalid AN5 logical data snapshot file: ${latest.fileName}`);
+        }
+        return { entry: latest, tables: summary.tables };
+    }
+    const { trimmed, fullPath } = resolveSnapshotFilePathSync(snapshotName, rootDir);
+    let summary;
+    try {
+        summary = await inspectSnapshotMetadataStream(fullPath);
+    }
+    catch {
+        throw new Error(`Invalid AN5 logical data snapshot file: ${trimmed}`);
+    }
+    if (summary.provider !== provider) {
+        const snapshotLabel = field_types_1.PROVIDER_LABELS[summary.provider] ?? summary.provider;
+        throw new Error(`Snapshot "${trimmed}" targets ${snapshotLabel}, not ${providerLabel}.`);
+    }
+    const stat = fs_1.default.statSync(fullPath);
+    const entry = {
+        fileName: trimmed,
+        relativePath: path_1.default.relative(rootDir, fullPath),
+        fullPath,
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+        ...(isCompressedSnapshotFile(trimmed) ? { compressed: true } : {}),
+        provider: summary.provider,
+        action: summary.action,
+        tableCount: summary.tableCount,
+        totalRows: summary.totalRows,
+        truncatedTables: summary.truncatedTables,
+    };
+    return { entry, tables: summary.tables };
+}
+/**
  * Safely reads and validates a logical JSON or `.json.gz` snapshot file by filename only (rejecting path traversal).
  */
 function readDataSnapshot(fileName, rootDir = process.cwd()) {
-    const trimmed = fileName.trim();
-    if (!trimmed ||
-        trimmed.startsWith('-') ||
-        trimmed.includes('/') ||
-        trimmed.includes('\\') ||
-        trimmed.includes('..') ||
-        (!trimmed.endsWith('.json') && !trimmed.endsWith('.json.gz'))) {
-        throw new Error('Data snapshot name must be a .json or .json.gz filename inside .an5/snapshots without path separators.');
-    }
-    const snapDir = path_1.default.join(rootDir, '.an5', 'snapshots');
-    const fullPath = path_1.default.join(snapDir, trimmed);
-    if (!fs_1.default.existsSync(fullPath) || !fs_1.default.statSync(fullPath).isFile()) {
-        throw new Error(`Data snapshot not found in .an5/snapshots: ${trimmed}`);
-    }
+    const { trimmed, fullPath } = resolveSnapshotFilePathSync(fileName, rootDir);
     const parsed = JSON.parse(readSnapshotJsonText(fullPath));
     if (!parsed || parsed.version !== 1 || typeof parsed.provider !== 'string' || !parsed.tables || typeof parsed.tables !== 'object') {
         throw new Error(`Invalid AN5 logical data snapshot file: ${trimmed}`);
@@ -614,13 +1172,13 @@ async function tableHasIdentityColumnMssql(db, tableName) {
 async function restoreDataSnapshot(options) {
     const rootDir = options.rootDir ?? process.cwd();
     const log = options.log ?? options.db.log ?? (() => undefined);
-    const { entry, snapshot } = resolveDataSnapshot(options.provider, options.snapshotName, rootDir);
-    const tableEntries = Object.values(snapshot.tables);
+    const { entry, tables } = await resolveDataSnapshotMetadataAsync(options.provider, options.snapshotName, rootDir);
+    const tableEntries = Object.values(tables);
     const skippedTables = tableEntries.filter(t => t.skipped).map(t => t.table);
     const activeTables = tableEntries.filter(t => !t.skipped);
     const activeNames = activeTables.map(t => t.table);
     const truncatedTables = activeTables.filter(t => t.truncated).map(t => t.table);
-    const totalRows = activeTables.reduce((sum, table) => sum + table.rows.length, 0);
+    const totalRows = activeTables.reduce((sum, table) => sum + (table.rowCount > 0 ? table.rowCount : table.actualRowCount), 0);
     if (options.dryRun) {
         return {
             dryRun: true,
@@ -704,7 +1262,7 @@ async function restoreDataSnapshot(options) {
         let restoredRows = 0;
         for (const tableName of insertOrder) {
             const tableSnap = tableMap.get(tableName);
-            if (!tableSnap || tableSnap.rows.length === 0)
+            if (!tableSnap || (tableSnap.rowCount === 0 && tableSnap.actualRowCount === 0))
                 continue;
             const quotedTable = quoteQualifiedTableName(tableName, options.provider);
             const useIdentityInsert = options.provider === 'mssql' && (await tableHasIdentityColumnMssql(txDb, tableName));
@@ -712,16 +1270,16 @@ async function restoreDataSnapshot(options) {
                 await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} ON`);
             }
             try {
-                for (const row of tableSnap.rows) {
+                await streamSnapshotTableRows(entry.fullPath, tableName, async (row) => {
                     const cols = Object.keys(row);
                     if (cols.length === 0)
-                        continue;
+                        return;
                     const quotedCols = cols.map(col => dialect.quote(col)).join(', ');
                     const placeholders = cols.map((_, idx) => `@p_${idx}`).join(', ');
                     const params = cols.map(col => decodeSnapshotValue(row[col]));
                     await txDb.execute(`INSERT INTO ${quotedTable} (${quotedCols}) VALUES (${placeholders})`, ...params);
                     restoredRows += 1;
-                }
+                });
             }
             finally {
                 if (useIdentityInsert) {

@@ -47,7 +47,7 @@ function adapterToRestoreDb(adapter) {
 async function runLogicalSnapshotCommand(provider, connectionString, options) {
     const providerLabel = field_types_1.PROVIDER_LABELS[provider] ?? provider;
     if (options.action === 'list') {
-        const snapshots = (0, data_snapshot_1.listDataSnapshots)(rootDir, provider);
+        const snapshots = await (0, data_snapshot_1.listDataSnapshotsAsync)(rootDir, provider);
         if (snapshots.length === 0) {
             console.log(`ℹ️  No logical data snapshots found for ${providerLabel} in .an5/snapshots.`);
             return;

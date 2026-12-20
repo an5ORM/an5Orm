@@ -22,11 +22,14 @@ const {
   confirmDestructiveMigration,
   decodeSnapshotValue,
   listDataSnapshots,
+  listDataSnapshotsAsync,
   readDataSnapshot,
   resolveDataSnapshot,
+  resolveDataSnapshotMetadataAsync,
   restoreDataSnapshot,
   snapshotDatabaseTables,
   snapshotMigrationTables,
+  streamSnapshotTableRows,
 } = require(path.join(distRoot, 'data-snapshot.js'));
 
 function loadSqlite() {
@@ -655,6 +658,152 @@ maybeLiveSqlite('restoreDataSnapshot restores foreign-key linked SQLite tables w
   } finally {
     await adapter.$disconnect().catch(() => {});
     try { db.close(); } catch {}
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('streaming SAX snapshot inspection and restore handle .json and .json.gz without whole-file buffering', async () => {
+  const zlib = require('node:zlib');
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sax-restore-'));
+  const snapDir = path.join(workDir, '.an5', 'snapshots');
+  fs.mkdirSync(snapDir, { recursive: true });
+
+  const customJsonName = 'data-dump-postgres.2026-12-20T01-00-00-000Z.json';
+  const customGzName = 'data-dump-postgres.2026-12-20T02-00-00-000Z.json.gz';
+  const nestedPayload = {
+    tags: ['alpha', 'quote"here', 'brace}ok'],
+    meta: { count: 2, empty: [], nil: null, flag: true },
+  };
+  // Deliberately vary key order (`rowCount` before `rows`), include leading UTF-8 BOM,
+  // nested JSON values, escaped quotes, and multi-byte text to stress SAX chunk boundaries.
+  const customJsonText = `\uFEFF${JSON.stringify({
+    version: 1,
+    provider: 'postgres',
+    action: 'dump',
+    createdAt: '2026-12-20T01:00:00.000Z',
+    migrations: [],
+    maxRowsPerTable: null,
+    tables: {
+      orders: {
+        rowCount: 2,
+        truncated: false,
+        table: 'orders',
+        rows: [
+          { id: 100, userId: 1, note: 'escaped "quote" and } brace [', extra: nestedPayload },
+          { id: 101, userId: 2, note: 'negative -42.5e1', extra: { arr: [1, 2, 3] } },
+        ],
+      },
+      users: {
+        table: 'users',
+        rows: [
+          { id: 1, name: 'Ada [Lovelace]', active: true, score: -10 },
+          { id: 2, name: 'Grace "Hopper"', active: false, score: 99 },
+        ],
+        rowCount: 2,
+        truncated: false,
+      },
+      skipped_tbl: {
+        table: 'skipped_tbl',
+        rows: [],
+        rowCount: 0,
+        truncated: false,
+        skipped: true,
+        error: 'permission denied',
+      },
+    },
+  })}`;
+
+  fs.writeFileSync(path.join(snapDir, customJsonName), customJsonText, 'utf8');
+  fs.writeFileSync(path.join(snapDir, customGzName), zlib.gzipSync(Buffer.from(customJsonText, 'utf8')));
+
+  const origReadFileSync = fs.readFileSync;
+  const origGunzipSync = zlib.gunzipSync;
+  fs.readFileSync = (filePath, ...rest) => {
+    if (typeof filePath === 'string' && filePath.startsWith(snapDir) && (filePath.endsWith('.json') || filePath.endsWith('.json.gz'))) {
+      throw new Error(`Unexpected sync readFileSync on snapshot: ${filePath}`);
+    }
+    return origReadFileSync.call(fs, filePath, ...rest);
+  };
+  zlib.gunzipSync = () => {
+    throw new Error('Unexpected sync gunzipSync during streaming snapshot path');
+  };
+
+  try {
+    // 1. Sync listDataSnapshots works on plain .json without sync readFileSync (chunked fd scan).
+    const plainOnly = listDataSnapshots(workDir, 'postgres').filter(e => !e.compressed);
+    assert.equal(plainOnly.length, 1);
+    assert.equal(plainOnly[0].tableCount, 3);
+    assert.equal(plainOnly[0].totalRows, 4);
+
+    // 2. Async streaming list & resolve handle both .json and .json.gz without sync APIs.
+    const listedAsync = await listDataSnapshotsAsync(workDir, 'postgres');
+    assert.equal(listedAsync.length, 2);
+    assert.equal(listedAsync[0].fileName, customGzName);
+    assert.equal(listedAsync[0].totalRows, 4);
+
+    const meta = await resolveDataSnapshotMetadataAsync('postgres', customGzName, workDir);
+    assert.equal(meta.tables.orders.actualRowCount, 2);
+    assert.equal(meta.tables.users.actualRowCount, 2);
+    assert.equal(meta.tables.skipped_tbl.skipped, true);
+
+    // 3. Direct single-table streaming skips other tables cleanly.
+    const streamedUsers = [];
+    const countUsers = await streamSnapshotTableRows(
+      path.join(snapDir, customGzName),
+      'users',
+      async (row) => { streamedUsers.push(row); },
+    );
+    assert.equal(countUsers, 2);
+    assert.equal(streamedUsers[0].name, 'Ada [Lovelace]');
+    assert.equal(streamedUsers[1].score, 99);
+
+    // 4. Full restoreDataSnapshot streams rows one by one in FK insertOrder (`users` before `orders`)
+    // regardless of JSON key order (`orders` appeared first in the file).
+    const insertedTables = [];
+    const insertedExtras = [];
+    const restored = await restoreDataSnapshot({
+      provider: 'postgres',
+      snapshotName: customGzName,
+      rootDir: workDir,
+      skipSnapshot: true,
+      yes: true,
+      log: () => undefined,
+      db: {
+        query: async (sql) => {
+          if (sql.includes('pg_constraint')) {
+            return [{ parentTable: 'orders', referencedTable: 'users' }];
+          }
+          if (sql.includes('SELECT current_schema()')) {
+            return [{ name: 'public' }];
+          }
+          return [];
+        },
+        execute: async (sql, ...params) => {
+          if (sql.startsWith('INSERT INTO "users"')) insertedTables.push('users');
+          if (sql.startsWith('INSERT INTO "orders"')) {
+            insertedTables.push('orders');
+            insertedExtras.push(params[3]);
+          }
+          return 1;
+        },
+      },
+    });
+    assert.equal(restored.restoredRows, 4);
+    assert.deepEqual(restored.tablesToRestore, ['users', 'orders']);
+    assert.deepEqual(restored.skippedTables, ['skipped_tbl']);
+    assert.deepEqual(insertedTables, ['users', 'users', 'orders', 'orders']);
+    assert.equal(insertedExtras[0], JSON.stringify(nestedPayload));
+
+    // 5. Truncated/malformed JSON stream is rejected strictly instead of returning partial rows.
+    const badName = 'data-dump-postgres.2026-12-20T03-00-00-000Z.json.gz';
+    fs.writeFileSync(path.join(snapDir, badName), zlib.gzipSync(Buffer.from('{"version":1,"provider":"postgres","tables":{"u":{"rows":[{"id":1}', 'utf8')));
+    await assert.rejects(
+      () => resolveDataSnapshotMetadataAsync('postgres', badName, workDir),
+      /Invalid AN5 logical data snapshot file/,
+    );
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    zlib.gunzipSync = origGunzipSync;
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });

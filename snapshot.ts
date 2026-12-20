@@ -4,7 +4,7 @@ import path from 'path';
 import { An5Adapter } from '@an5/adapters';
 import { listDatabaseObjects, type CleanupDatabase } from './cleanup-core';
 import {
-  listDataSnapshots,
+  listDataSnapshotsAsync,
   restoreDataSnapshot,
   snapshotDatabaseTables,
   type DataRestoreDatabase,
@@ -67,7 +67,7 @@ async function runLogicalSnapshotCommand(
   const providerLabel = PROVIDER_LABELS[provider] ?? provider;
 
   if (options.action === 'list') {
-    const snapshots = listDataSnapshots(rootDir, provider);
+    const snapshots = await listDataSnapshotsAsync(rootDir, provider);
     if (snapshots.length === 0) {
       console.log(`ℹ️  No logical data snapshots found for ${providerLabel} in .an5/snapshots.`);
       return;
