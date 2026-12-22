@@ -278,7 +278,8 @@ function detectProvider(connectionString) {
     // connection as `mysql://`. `an5Adapters/typescript/src/an5Adapter.ts` compares
     // the same way, and the two have to agree or this picks a provider whose DDL the
     // adapter never runs.
-    const cs = (connectionString ?? '').trim().toLowerCase();
+    const raw = (connectionString ?? '').trim();
+    const cs = raw.toLowerCase();
     if (cs === '')
         return field_types_1.DEFAULT_PROVIDER;
     if (cs.startsWith('googlesheets://'))
@@ -287,8 +288,24 @@ function detectProvider(connectionString) {
         return 'postgres';
     if (cs.startsWith('mysql://') || cs.startsWith('mysql2://') || cs.startsWith('mariadb://'))
         return 'mysql';
-    if (cs === ':memory:' || cs.startsWith('sqlite:') || SQLITE_FILE_SUFFIXES.some((suffix) => cs.endsWith(suffix))) {
+    if (cs.startsWith('mssql://') || cs.startsWith('sqlserver://'))
+        return field_types_1.DEFAULT_PROVIDER;
+    const basePath = cs.split('?')[0] ?? cs;
+    if (cs === ':memory:'
+        || cs.startsWith('sqlite:')
+        || cs.startsWith('file:')
+        || SQLITE_FILE_SUFFIXES.some((suffix) => basePath.endsWith(suffix))
+        || /(?:^|;)\s*(?:data\s*source|datasource)\s*=\s*(?::memory:|[^;]*\.(?:sqlite|sqlite3|db))(?:\s*(?:;|$))/i.test(raw)) {
         return 'sqlite';
+    }
+    // Match ADO/keyword strings consistently with An5Adapter / VS Code / Agent
+    if (/(?:^|;)\s*(?:port\s*=\s*3306\b|(?:allowpublickeyretrieval|allowuservariables)\s*=)/i.test(raw)) {
+        return 'mysql';
+    }
+    if (/(?:^|;|\s)port\s*=\s*5432\b/i.test(raw)
+        || (/(?:^|;|\s)host\s*=/i.test(raw)
+            && /(?:^|;|\s)(?:dbname|sslmode|ssl\s*mode|username|database|user|user\s*id|uid|password|pwd)\s*=/i.test(raw))) {
+        return 'postgres';
     }
     return field_types_1.DEFAULT_PROVIDER;
 }

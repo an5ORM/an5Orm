@@ -247,10 +247,19 @@ test('loadConfig records explicitly configured output targets and omits configur
   }
 });
 
-test('detectProvider recognizes mysql://, mysql2://, and mariadb:// connection strings', () => {
+test('detectProvider recognizes mysql://, mysql2://, mariadb://, file:, and ADO connection strings', () => {
   assert.equal(detectProvider('mysql://root:pw@localhost:3306/app'), 'mysql');
   assert.equal(detectProvider('mysql2://root:pw@localhost:3306/app'), 'mysql');
   assert.equal(detectProvider('mariadb://root:pw@localhost:3306/app'), 'mysql');
+  assert.equal(detectProvider('Server=localhost;Port=3306;Database=app;Uid=root;Pwd=pw'), 'mysql');
+  assert.equal(detectProvider('Server=localhost;AllowPublicKeyRetrieval=True;Database=app'), 'mysql');
   assert.equal(detectProvider('postgresql://localhost:5432/app'), 'postgres');
+  assert.equal(detectProvider('Host=localhost;Port=5432;Database=app;Username=pg;Password=pw'), 'postgres');
+  assert.equal(detectProvider('Host=db.internal;Database=app;SSL Mode=Require'), 'postgres');
   assert.equal(detectProvider('sqlite:///tmp/app.db'), 'sqlite');
+  assert.equal(detectProvider('file:./app.db?mode=rwc'), 'sqlite');
+  assert.equal(detectProvider('Data Source=./app.db;Mode=ReadWrite'), 'sqlite');
+  assert.equal(detectProvider('Data Source=:memory:'), 'sqlite');
+  assert.equal(detectProvider('Data Source=sqlhost,1433;Initial Catalog=app;User ID=sa'), 'mssql');
+  assert.equal(detectProvider('sqlserver://localhost:1433;database=app'), 'mssql');
 });
