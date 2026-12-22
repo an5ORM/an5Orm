@@ -807,3 +807,106 @@ test('streaming SAX snapshot inspection and restore handle .json and .json.gz wi
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('restoreDataSnapshot emits OVERRIDING SYSTEM VALUE for PostgreSQL GENERATED ALWAYS AS IDENTITY and resets sequences including empty tables', async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-pg-identity-restore-'));
+  try {
+    const users = [
+      { id: 1, name: 'Alice' },
+      { id: 2, name: 'Bob' },
+    ];
+    const orders = [
+      { id: 10, userId: 1, total: 50 },
+    ];
+    const dump = await snapshotDatabaseTables({
+      provider: 'postgres',
+      tables: ['users', 'orders', 'audit_logs'],
+      rootDir: workDir,
+      queryRows: async (sql) => {
+        if (sql.includes('"users"')) return users;
+        if (sql.includes('"orders"')) return orders;
+        return [];
+      },
+    });
+
+    const events = [];
+    const result = await restoreDataSnapshot({
+      provider: 'postgres',
+      snapshotName: path.basename(dump.fullPath),
+      rootDir: workDir,
+      skipSnapshot: true,
+      yes: true,
+      log: () => undefined,
+      db: {
+        query: async (sql) => {
+          if (sql.includes('SELECT current_schema()')) return [{ name: 'public' }];
+          if (sql.includes('pg_constraint')) {
+            return [{ parentTable: 'orders', referencedTable: 'users' }];
+          }
+          if (sql.includes('pg_attribute')) {
+            if (sql.includes(`'"users"'`)) {
+              return [{
+                columnName: 'id',
+                identityMode: 'a',
+                sequenceName: 'public.users_id_seq',
+                seqStart: 1,
+                seqMin: 1,
+                seqMax: '9223372036854775807',
+              }];
+            }
+            if (sql.includes(`'"orders"'`)) {
+              return [{
+                columnName: 'id',
+                identityMode: 'd',
+                sequenceName: 'public.orders_id_seq',
+                seqStart: 1,
+                seqMin: 1,
+                seqMax: 2147483647,
+              }];
+            }
+            if (sql.includes(`'"audit_logs"'`)) {
+              return [{
+                columnName: 'id',
+                identityMode: '',
+                sequenceName: 'public.audit_logs_id_seq',
+                seqStart: 100,
+                seqMin: 1,
+                seqMax: 2147483647,
+              }];
+            }
+          }
+          if (sql.includes('SELECT setval(')) {
+            events.push({ kind: 'setval', sql });
+            return [{ value: 1 }];
+          }
+          return [];
+        },
+        execute: async (sql) => {
+          events.push({ kind: 'execute', sql });
+          return 1;
+        },
+      },
+    });
+
+    assert.equal(result.restoredRows, 3);
+    const userInserts = events.filter(e => e.kind === 'execute' && e.sql.startsWith('INSERT INTO "users"'));
+    const orderInserts = events.filter(e => e.kind === 'execute' && e.sql.startsWith('INSERT INTO "orders"'));
+    assert.equal(userInserts.length, 2);
+    assert.ok(userInserts.every(e => e.sql.includes('OVERRIDING SYSTEM VALUE VALUES')));
+    assert.equal(orderInserts.length, 1);
+    assert.ok(!orderInserts[0].sql.includes('OVERRIDING SYSTEM VALUE'));
+
+    const setvals = events.filter(e => e.kind === 'setval');
+    assert.equal(setvals.length, 3);
+    assert.ok(setvals.some(e => e.sql.includes(`'public.users_id_seq'::regclass`) && e.sql.includes('9223372036854775807::bigint')));
+    assert.ok(setvals.some(e => e.sql.includes(`'public.orders_id_seq'::regclass`)));
+    assert.ok(setvals.some(e => e.sql.includes(`'public.audit_logs_id_seq'::regclass`) && e.sql.includes('THEN 100::bigint')));
+
+    // Sequence reset for each table must execute after that table's inserts.
+    const lastUserInsertIdx = events.findLastIndex(e => e.kind === 'execute' && e.sql.startsWith('INSERT INTO "users"'));
+    const usersSetvalIdx = events.findIndex(e => e.kind === 'setval' && e.sql.includes('public.users_id_seq'));
+    assert.ok(usersSetvalIdx > lastUserInsertIdx);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

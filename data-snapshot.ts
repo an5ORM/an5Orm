@@ -1442,10 +1442,105 @@ async function tableHasIdentityColumnMssql(db: DataRestoreDatabase, tableName: s
   return Number(rows[0]?.count ?? 0) > 0;
 }
 
+interface PostgresSequenceColumn {
+  columnName: string;
+  identityMode: string;
+  sequenceName: string | null;
+  seqStart?: number | bigint | string | null | undefined;
+  seqMin?: number | bigint | string | null | undefined;
+  seqMax?: number | bigint | string | null | undefined;
+}
+
+function parsePostgresBigIntLiteral(value: unknown, fallback: string): string {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value).toString();
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return value.trim();
+  return fallback;
+}
+
+async function getPostgresSequenceColumns(
+  db: DataRestoreDatabase,
+  quotedTable: string,
+): Promise<readonly PostgresSequenceColumn[]> {
+  return db.query<PostgresSequenceColumn>(`
+    SELECT
+      a.attname AS "columnName",
+      a.attidentity::text AS "identityMode",
+      pg_get_serial_sequence(
+        quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+        a.attname
+      ) AS "sequenceName",
+      s.seqstart AS "seqStart",
+      s.seqmin AS "seqMin",
+      s.seqmax AS "seqMax"
+    FROM pg_attribute a
+    JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_sequence s
+      ON s.seqrelid = to_regclass(
+        pg_get_serial_sequence(
+          quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+          a.attname
+        )
+      )
+    WHERE c.oid = to_regclass(${sqlStringLiteral(quotedTable)})
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND (
+        a.attidentity IN ('a', 'd')
+        OR pg_get_serial_sequence(
+          quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+          a.attname
+        ) IS NOT NULL
+      )
+    ORDER BY a.attnum
+  `);
+}
+
+async function resetPostgresSequences(
+  db: DataRestoreDatabase,
+  quotedTable: string,
+  sequenceColumns: readonly PostgresSequenceColumn[],
+): Promise<void> {
+  const dialect = dialectFor('postgres');
+  for (const col of sequenceColumns) {
+    if (!col.sequenceName) continue;
+    const quotedCol = dialect.quote(col.columnName);
+    const seqStart = parsePostgresBigIntLiteral(col.seqStart, '1');
+    const seqMin = parsePostgresBigIntLiteral(col.seqMin, '1');
+    const seqMax = col.seqMax !== undefined && col.seqMax !== null
+      ? parsePostgresBigIntLiteral(col.seqMax, '')
+      : '';
+    const clampMaxBranch = seqMax
+      ? `WHEN stats."maxVal" > ${seqMax}::bigint THEN ${seqMax}::bigint\n        `
+      : '';
+    await db.query(
+      `SELECT setval(
+        ${sqlStringLiteral(col.sequenceName)}::regclass,
+        CASE
+          WHEN stats."maxVal" IS NULL THEN ${seqStart}::bigint
+          WHEN stats."maxVal" < ${seqMin}::bigint THEN ${seqMin}::bigint
+          ${clampMaxBranch}ELSE stats."maxVal"
+        END,
+        CASE
+          WHEN stats."maxVal" IS NULL THEN false
+          WHEN stats."maxVal" < ${seqMin}::bigint THEN false
+          ELSE true
+        END
+      ) AS "value"
+      FROM (
+        SELECT MAX(${quotedCol})::bigint AS "maxVal"
+        FROM ${quotedTable}
+      ) AS stats`,
+    );
+  }
+}
+
 /**
  * Restores rows from a logical JSON snapshot back into the target database, ordering
  * deletes child-first and inserts parent-first to satisfy foreign-key constraints, saving a
- * pre-restore backup unless `skipSnapshot` is set, and executing inside a transaction when available.
+ * pre-restore backup unless `skipSnapshot` is set, handling SQL Server `IDENTITY_INSERT`,
+ * PostgreSQL `OVERRIDING SYSTEM VALUE` / sequence resets, and executing inside a transaction when available.
  */
 export async function restoreDataSnapshot(
   options: RestoreDataSnapshotOptions,
@@ -1558,32 +1653,51 @@ export async function restoreDataSnapshot(
     let restoredRows = 0;
     for (const tableName of insertOrder) {
       const tableSnap = tableMap.get(tableName);
-      if (!tableSnap || (tableSnap.rowCount === 0 && tableSnap.actualRowCount === 0)) continue;
-
+      if (!tableSnap) continue;
+      const hasRows = tableSnap.rowCount > 0 || tableSnap.actualRowCount > 0;
       const quotedTable = quoteQualifiedTableName(tableName, options.provider);
-      const useIdentityInsert =
-        options.provider === 'mssql' && (await tableHasIdentityColumnMssql(txDb, tableName));
+      const pgSequenceColumns = options.provider === 'postgres'
+        ? await getPostgresSequenceColumns(txDb, quotedTable)
+        : [];
+      const alwaysIdentityCols = new Set(
+        pgSequenceColumns
+          .filter(col => col.identityMode === 'a')
+          .map(col => col.columnName),
+      );
 
-      if (useIdentityInsert) {
-        await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} ON`);
-      }
-      try {
-        await streamSnapshotTableRows(entry.fullPath, tableName, async (row) => {
-          const cols = Object.keys(row);
-          if (cols.length === 0) return;
-          const quotedCols = cols.map(col => dialect.quote(col)).join(', ');
-          const placeholders = cols.map((_, idx) => `@p_${idx}`).join(', ');
-          const params = cols.map(col => decodeSnapshotValue(row[col]));
-          await txDb.execute(
-            `INSERT INTO ${quotedTable} (${quotedCols}) VALUES (${placeholders})`,
-            ...params,
-          );
-          restoredRows += 1;
-        });
-      } finally {
+      if (hasRows) {
+        const useIdentityInsert =
+          options.provider === 'mssql' && (await tableHasIdentityColumnMssql(txDb, tableName));
+
         if (useIdentityInsert) {
-          await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} OFF`);
+          await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} ON`);
         }
+        try {
+          await streamSnapshotTableRows(entry.fullPath, tableName, async (row) => {
+            const cols = Object.keys(row);
+            if (cols.length === 0) return;
+            const quotedCols = cols.map(col => dialect.quote(col)).join(', ');
+            const placeholders = cols.map((_, idx) => `@p_${idx}`).join(', ');
+            const params = cols.map(col => decodeSnapshotValue(row[col]));
+            const overridingClause =
+              options.provider === 'postgres' && cols.some(col => alwaysIdentityCols.has(col))
+                ? ' OVERRIDING SYSTEM VALUE'
+                : '';
+            await txDb.execute(
+              `INSERT INTO ${quotedTable} (${quotedCols})${overridingClause} VALUES (${placeholders})`,
+              ...params,
+            );
+            restoredRows += 1;
+          });
+        } finally {
+          if (useIdentityInsert) {
+            await txDb.execute(`SET IDENTITY_INSERT ${quotedTable} OFF`);
+          }
+        }
+      }
+
+      if (options.provider === 'postgres' && pgSequenceColumns.length > 0) {
+        await resetPostgresSequences(txDb, quotedTable, pgSequenceColumns);
       }
     }
     return restoredRows;

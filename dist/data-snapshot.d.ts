@@ -181,7 +181,8 @@ export declare function resolveDataSnapshot(provider: Provider, snapshotName?: s
 /**
  * Restores rows from a logical JSON snapshot back into the target database, ordering
  * deletes child-first and inserts parent-first to satisfy foreign-key constraints, saving a
- * pre-restore backup unless `skipSnapshot` is set, and executing inside a transaction when available.
+ * pre-restore backup unless `skipSnapshot` is set, handling SQL Server `IDENTITY_INSERT`,
+ * PostgreSQL `OVERRIDING SYSTEM VALUE` / sequence resets, and executing inside a transaction when available.
  */
 export declare function restoreDataSnapshot(options: RestoreDataSnapshotOptions): Promise<RestoreDataSnapshotResult>;
 /**

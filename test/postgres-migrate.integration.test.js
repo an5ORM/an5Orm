@@ -144,6 +144,15 @@ async function main() {
         `pg-row-${i}`,
       );
     }
+    const alwaysTableName = `pgalways_${suffix}`;
+    await database._executeRaw(
+      `CREATE TABLE "${alwaysTableName}" ("id" INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "label" VARCHAR(100) NOT NULL)`,
+    );
+    await database.$executeRawUnsafe(
+      `INSERT INTO "${alwaysTableName}" ("id", "label") OVERRIDING SYSTEM VALUE VALUES (10, @p_0)`,
+      'always-row-10',
+    );
+
     const runPgSnapshot = (...args) =>
       execFileSync(process.execPath, [
         require.resolve('tsx/cli'),
@@ -156,19 +165,37 @@ async function main() {
         timeout: 90000,
       });
 
-    const snapCreateOut = runPgSnapshot('create', '--tables', tableName, '--page-size', '2');
-    assert.match(snapCreateOut, /Saved logical PostgreSQL data snapshot \(1 table\(s\), 5 row\(s\)\)/);
+    const snapCreateOut = runPgSnapshot('create', '--tables', `${tableName},${alwaysTableName}`, '--page-size', '2');
+    assert.match(snapCreateOut, /Saved logical PostgreSQL data snapshot \(2 table\(s\), 6 row\(s\)\)/);
     assert.match(runPgSnapshot('list'), /data-dump-postgres\..+\.json/);
 
-    await database.$executeRawUnsafe(`DELETE FROM "${tableName}"`);
+    // Reset sequences back to 1 to verify restore advances them past restored PKs
+    // and handles GENERATED ALWAYS AS IDENTITY without PK collisions.
+    await database.$executeRawUnsafe(`TRUNCATE TABLE "${tableName}", "${alwaysTableName}" RESTART IDENTITY`);
     await database.$executeRawUnsafe(`INSERT INTO "${tableName}" ("label") VALUES ('corrupted')`);
-    assert.match(runPgSnapshot('restore', '--preview'), /Preview: would restore 1 PostgreSQL table\(s\) \(5 row\(s\)\)/);
-    assert.match(runPgSnapshot('restore', '--yes'), /Restored 5 row\(s\) across 1 PostgreSQL table\(s\)/);
+    assert.match(runPgSnapshot('restore', '--preview'), /Preview: would restore 2 PostgreSQL table\(s\) \(6 row\(s\)\)/);
+    assert.match(runPgSnapshot('restore', '--yes'), /Restored 6 row\(s\) across 2 PostgreSQL table\(s\)/);
     const restoredPgRows = await database.$queryRawUnsafe(`SELECT "label" FROM "${tableName}" ORDER BY "id"`);
     assert.deepStrictEqual(
       restoredPgRows.map(row => row.label),
       ['pg-row-1', 'pg-row-2', 'pg-row-3', 'pg-row-4', 'pg-row-5'],
     );
+    await database.$executeRawUnsafe(`INSERT INTO "${tableName}" ("label") VALUES ('pg-row-after-restore')`);
+    const postRestoreRow = await database.$queryRawUnsafe(
+      `SELECT "id", "label" FROM "${tableName}" WHERE "label" = 'pg-row-after-restore'`,
+    );
+    assert.strictEqual(Number(postRestoreRow[0]?.id), 6);
+
+    await database.$executeRawUnsafe(`INSERT INTO "${alwaysTableName}" ("label") VALUES ('always-row-after-restore')`);
+    const alwaysRows = await database.$queryRawUnsafe(`SELECT "id", "label" FROM "${alwaysTableName}" ORDER BY "id"`);
+    assert.deepStrictEqual(
+      alwaysRows.map(row => ({ id: Number(row.id), label: row.label })),
+      [
+        { id: 10, label: 'always-row-10' },
+        { id: 11, label: 'always-row-after-restore' },
+      ],
+    );
+    await database.$executeRawUnsafe(`DROP TABLE "${alwaysTableName}"`);
     assert.strictEqual(await exists(database, concurrentTableName), true);
     const appliedRows = await database.$queryRawUnsafe(
       'SELECT id FROM "_an5_migrations" ORDER BY id',
