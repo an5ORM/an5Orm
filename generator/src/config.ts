@@ -429,7 +429,7 @@ export function detectProvider(connectionString: string | undefined | null): Pro
   if (cs === '') return DEFAULT_PROVIDER;
   if (cs.startsWith('googlesheets://')) return 'googlesheets';
   if (cs.startsWith('postgres://') || cs.startsWith('postgresql://')) return 'postgres';
-  if (cs.startsWith('mysql://') || cs.startsWith('mariadb://')) return 'mysql';
+  if (cs.startsWith('mysql://') || cs.startsWith('mysql2://') || cs.startsWith('mariadb://')) return 'mysql';
   if (cs === ':memory:' || cs.startsWith('sqlite:') || SQLITE_FILE_SUFFIXES.some((suffix) => cs.endsWith(suffix))) {
     return 'sqlite';
   }

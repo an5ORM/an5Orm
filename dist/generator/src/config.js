@@ -285,7 +285,7 @@ function detectProvider(connectionString) {
         return 'googlesheets';
     if (cs.startsWith('postgres://') || cs.startsWith('postgresql://'))
         return 'postgres';
-    if (cs.startsWith('mysql://') || cs.startsWith('mariadb://'))
+    if (cs.startsWith('mysql://') || cs.startsWith('mysql2://') || cs.startsWith('mariadb://'))
         return 'mysql';
     if (cs === ':memory:' || cs.startsWith('sqlite:') || SQLITE_FILE_SUFFIXES.some((suffix) => cs.endsWith(suffix))) {
         return 'sqlite';

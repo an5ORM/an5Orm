@@ -20,6 +20,7 @@ assert.ok(fs.existsSync(loaderPath), `Expected built config module at ${loaderPa
 const {
   loadConfig,
   validateConfig,
+  detectProvider,
   resolveConnectionString,
   resolveOutputs,
   DEFAULT_CONFIG,
@@ -244,4 +245,12 @@ test('loadConfig records explicitly configured output targets and omits configur
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('detectProvider recognizes mysql://, mysql2://, and mariadb:// connection strings', () => {
+  assert.equal(detectProvider('mysql://root:pw@localhost:3306/app'), 'mysql');
+  assert.equal(detectProvider('mysql2://root:pw@localhost:3306/app'), 'mysql');
+  assert.equal(detectProvider('mariadb://root:pw@localhost:3306/app'), 'mysql');
+  assert.equal(detectProvider('postgresql://localhost:5432/app'), 'postgres');
+  assert.equal(detectProvider('sqlite:///tmp/app.db'), 'sqlite');
 });
