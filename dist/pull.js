@@ -7,6 +7,7 @@ require("dotenv/config");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const adapters_1 = require("@an5/adapters");
+const attributes_1 = require("./generator/src/attributes");
 const config_1 = require("./generator/src/config");
 const dialect_1 = require("./generator/src/dialect");
 const pull_schema_1 = require("./generator/src/pull-schema");
@@ -144,15 +145,17 @@ async function pull() {
             const fullPath = path_1.default.join(schemaDir, file);
             const text = fs_1.default.readFileSync(fullPath, "utf8");
             fileContents[file] = text;
-            // Extract model definitions and table mappings from existing file contents
-            const modelRegex = /model\s+(\w+)\s*\{([^}]*)\}/g;
+            // Extract model definitions and table mappings using blockRange so `}`
+            // inside `@default("{}")` or `@description("...")` cannot truncate models.
+            const modelHeaderRegex = /(?:^|\r?\n)[ \t]*model\s+(\w+)\s*\{/g;
             let match;
-            while ((match = modelRegex.exec(text)) !== null) {
+            while ((match = modelHeaderRegex.exec(text)) !== null) {
                 const modelName = match[1];
-                const block = match[2];
+                const range = (0, pull_schema_1.blockRange)(text, "model", modelName);
+                const block = range ? text.slice(range.start, range.end) : "";
                 modelToFileMap[modelName] = file;
                 // Try to find @@map
-                const mapMatch = block.match(/@@map\("(.+)"\)/);
+                const mapMatch = block.match(/@@map\("([^"]+)"\)/);
                 if (mapMatch) {
                     const tableName = mapMatch[1];
                     tableToFileMap[tableName] = file;
@@ -165,12 +168,12 @@ async function pull() {
             }
             // Views are tracked separately: a model and a view may share a name, and a
             // view without @@map is identified by its block name.
-            const viewHeaderRegex = /view\s+(\w+)\s*\{/g;
+            const viewHeaderRegex = /(?:^|\r?\n)[ \t]*view\s+(\w+)\s*\{/g;
             while ((match = viewHeaderRegex.exec(text)) !== null) {
                 const blockName = match[1];
                 const range = (0, pull_schema_1.blockRange)(text, "view", blockName);
                 const block = range ? text.slice(range.start, range.end) : "";
-                const mapMatch = block.match(/@@map\("(.+)"\)/);
+                const mapMatch = block.match(/@@map\("([^"]+)"\)/);
                 const objectName = mapMatch ? mapMatch[1] : blockName.toLowerCase() + "s";
                 const schemaMatch = block.match(/@@schema\("(.*)"\)/);
                 for (const key of new Set([
@@ -432,22 +435,19 @@ async function pull() {
         let modelName = "";
         for (const [mName, file] of Object.entries(modelToFileMap)) {
             const text = fileContents[file];
-            const modelRegex = new RegExp(`model\\s+(${mName})\\s*\\{[^}]*\\}`, 'g');
-            let m;
-            while ((m = modelRegex.exec(text)) !== null) {
-                const block = m[0];
-                const mapMatch = block.match(/@@map\("(.+)"\)/);
-                const blockTable = mapMatch ? mapMatch[1] : mName.toLowerCase() + "s";
-                const schemaMatch = block.match(/@@schema\("(.*)"\)/);
-                const blockSchema = (schemaMatch?.[1] ?? "").trim().toLowerCase();
-                const normalizedBlockSchema = defaultSchema && blockSchema === defaultSchema.toLowerCase() ? "" : blockSchema;
-                if (blockTable === tableName && normalizedBlockSchema === expectedSchema) {
-                    modelName = mName;
-                    break;
-                }
-            }
-            if (modelName)
+            const range = (0, pull_schema_1.blockRange)(text, "model", mName);
+            if (!range)
+                continue;
+            const block = text.slice(range.start, range.end);
+            const mapMatch = block.match(/@@map\("([^"]+)"\)/);
+            const blockTable = mapMatch ? mapMatch[1] : mName.toLowerCase() + "s";
+            const schemaMatch = block.match(/@@schema\("(.*)"\)/);
+            const blockSchema = (schemaMatch?.[1] ?? "").trim().toLowerCase();
+            const normalizedBlockSchema = defaultSchema && blockSchema === defaultSchema.toLowerCase() ? "" : blockSchema;
+            if (blockTable === tableName && normalizedBlockSchema === expectedSchema) {
+                modelName = mName;
                 break;
+            }
         }
         if (!modelName) {
             // A schema pulled before `blockNameForObject` learned to split snake_case
@@ -464,14 +464,13 @@ async function pull() {
         const targetFile = modelToFileMap[modelName] || defaultFile;
         const fileContent = fileContents[targetFile];
         if (fileContent) {
-            const modelRegex = new RegExp(`model\\s+${modelName}\\s*\\{([^}]*)\\}`, 'g');
-            const match = modelRegex.exec(fileContent);
-            if (match) {
-                const block = match[1];
-                const lines = block.split("\n");
+            const range = (0, pull_schema_1.blockRange)(fileContent, "model", modelName);
+            if (range) {
+                const block = fileContent.slice(range.start, range.end);
+                const lines = block.split(/\r?\n/);
                 for (let line of lines) {
                     line = line.trim();
-                    if (!line || line.startsWith("@@") || line.startsWith("model ") || line === "}")
+                    if (!line || line.startsWith("//") || line.startsWith("@@") || line.startsWith("model ") || line === "}")
                         continue;
                     const parts = line.split(/\s+/);
                     const name = parts[0];
@@ -521,16 +520,12 @@ async function pull() {
             // Merge decorators/attributes from existing schema
             const existing = existingFields[columnName.toLowerCase()];
             if (existing) {
-                const attributesMatch = existing.line.match(/(@default\(.*?\)|@updatedAt)/g);
-                if (attributesMatch) {
-                    for (const attr of attributesMatch) {
-                        if (!fieldLine.includes(attr)) {
-                            if (attr.startsWith("@default") && fieldLine.includes("@default")) {
-                                continue;
-                            }
-                            fieldLine += ` ${attr}`;
-                        }
-                    }
+                const existingDefault = (0, attributes_1.attributeArgs)(existing.line, "@default");
+                if (existingDefault !== undefined && !fieldLine.includes("@default")) {
+                    fieldLine += ` @default(${existingDefault})`;
+                }
+                if ((0, attributes_1.hasAttribute)(existing.line, "@updatedAt") && !fieldLine.includes("@updatedAt")) {
+                    fieldLine += " @updatedAt";
                 }
             }
             modelStr += `  ${fieldLine}\n`;
@@ -697,9 +692,9 @@ async function pull() {
     for (const [modelName, modelStr] of Object.entries(generatedModels)) {
         const targetFile = modelToFileMap[modelName] || defaultFile;
         const fileContent = fileContents[targetFile];
-        const modelRegex = new RegExp(`model\\s+${modelName}\\s*\\{[^}]*\\}`, 'g');
-        if (modelRegex.test(fileContent)) {
-            fileContents[targetFile] = fileContent.replace(modelRegex, modelStr);
+        const range = (0, pull_schema_1.blockRange)(fileContent, "model", modelName);
+        if (range) {
+            fileContents[targetFile] = fileContent.slice(0, range.start) + modelStr + fileContent.slice(range.end);
             console.log(`✏️ Updated model [${modelName}] in file [${targetFile}]`);
         }
         else {

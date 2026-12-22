@@ -156,3 +156,82 @@ test('pull.ts excludes _an5_migrations and qualifies SQL Server OBJECT_ID lookup
   assert.match(pullSource, /WHERE c\.object_id = OBJECT_ID\(@p_0\)[\s\S]*mssqlObjectName\);/);
   assert.match(pullSource, /WHERE i\.object_id = OBJECT_ID\(@p_0\)[\s\S]*mssqlObjectName\);/);
 });
+
+maybeLive('db:pull updates mapped models containing braces in place without dropping relations', async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-pull-braces-'));
+  const schemaDir = path.join(workDir, 'schema');
+  const dbPath = path.join(workDir, 'source.sqlite');
+  fs.mkdirSync(schemaDir, { recursive: true });
+
+  const db = new SQLite(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE custom_widgets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        payload TEXT NOT NULL DEFAULT '{}',
+        title TEXT NOT NULL
+      );
+      CREATE TABLE posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        widgetId INTEGER NOT NULL
+      );
+    `);
+  } finally {
+    db.close();
+  }
+
+  fs.writeFileSync(
+    path.join(schemaDir, 'inventory.an5'),
+    `model CustomWidget {
+  id      INTEGER @id @default(autoincrement())
+  payload TEXT    @default("{}") @description("Empty JSON object {}")
+  posts   Post[]
+
+  @@map("custom_widgets")
+}
+`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(schemaDir, 'core.an5'),
+    `model Post {
+  id       INTEGER @id @default(autoincrement())
+  widgetId INTEGER
+}
+`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(workDir, 'an5Orm.config.js'),
+    `module.exports = {
+  connectionString: ${JSON.stringify(`sqlite:${dbPath}`)},
+  schemaDir: './schema',
+};
+`,
+    'utf8',
+  );
+
+  try {
+    const out = execFileSync(process.execPath, [pullScript], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
+    assert.match(out, /Database schema pulling completed successfully/);
+
+    const inventory = fs.readFileSync(path.join(schemaDir, 'inventory.an5'), 'utf8');
+    const core = fs.readFileSync(path.join(schemaDir, 'core.an5'), 'utf8');
+    assert.equal((inventory.match(/model CustomWidget \{/g) || []).length, 1);
+    assert.doesNotMatch(core, /Custom_widget|CustomWidget/);
+    assert.match(inventory, /payload TEXT @default\("\{\}"\)/);
+    assert.match(inventory, /title TEXT/);
+    assert.match(inventory, /posts\s+Post\[\]/);
+    assert.match(inventory, /@@map\("custom_widgets"\)/);
+    assert.equal((inventory.match(/@@map\("custom_widgets"\)/g) || []).length, 1);
+
+    const parsed = await new SchemaParser(schemaDir, 'sqlite').parse();
+    assert.equal(parsed.length, 2);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

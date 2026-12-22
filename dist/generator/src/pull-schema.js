@@ -440,13 +440,14 @@ function defaultAttributeForColumn(input) {
  * would truncate the block.
  */
 function blockRange(text, keyword, name) {
-    const header = new RegExp(`(^|\\n)[ \\t]*${keyword}\\s+${name}\\s*\\{`);
+    const safeName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const header = new RegExp(`(?:^|(\\r?\\n))[ \\t]*${keyword}\\s+${safeName}\\s*\\{`);
     const match = header.exec(text);
     if (!match)
         return null;
     const start = match.index + (match[1]?.length ?? 0);
     const bodyStart = match.index + match[0].length;
-    const close = /(^|\n)[ \t]*\}/.exec(text.slice(bodyStart));
+    const close = /(?:^|\r?\n)[ \t]*\}[ \t]*(?=\r?\n|$)/.exec(text.slice(bodyStart));
     if (!close)
         return null;
     return { start, end: bodyStart + close.index + close[0].length };

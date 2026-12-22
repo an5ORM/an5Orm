@@ -709,6 +709,16 @@ test('db:pull finds a block whose SQL contains a closing brace', () => {
   assertEq(blockRange(text, 'view', 'Missing'), null);
   assertEq(qualifiedBlockKey('labels', 'dbo'), 'labels');
   assertEq(qualifiedBlockKey('labels', 'reporting'), 'reporting.labels');
+
+  const crlfModels = [
+    'model Config {',
+    '  id INT @id',
+    '  payload TEXT @default("{}") @description("Empty JSON object {}")',
+    '  @@map("app_configs")',
+    '}',
+  ].join('\r\n');
+  const modelRange = blockRange(crlfModels, 'model', 'Config');
+  assertEq(modelRange && crlfModels.slice(modelRange.start, modelRange.end), crlfModels);
 });
 
 test('db:pull names a new block from the object without mangling singular words', () => {
