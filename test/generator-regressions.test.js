@@ -1031,6 +1031,9 @@ model Post {
   assertIncludes(dbCtxCs, 'public static string NormalizePostgres(string connectionString)');
   assertIncludes(dbCtxCs, 'public static string NormalizeMysql(string connectionString)');
   assertIncludes(dbCtxCs, 'public static string NormalizeMssql(string connectionString)');
+  assertIncludes(dbCtxCs, 'private static bool IsSqliteDataSource(string cs)');
+  assertIncludes(dbCtxCs, '|| IsSqliteDataSource(cs)');
+  assertIncludes(dbCtxCs, 'if (cs.Contains("port=5432") || cs.Contains("host="))');
   assertIncludes(dbCtxCs, 'new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString))');
   assertIncludes(dbCtxCs, 'new MySqlConnector.MySqlConnection(NormalizeMysql(connectionString))');
   assertIncludes(dbCtxCs, 'new Microsoft.Data.SqlClient.SqlConnection(NormalizeMssql(connectionString))');
