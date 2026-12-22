@@ -87,8 +87,8 @@ async function main() {
     console.log(`${message} Skipping MySQL migration integration.`);
     return;
   }
-  if (!/^(?:mysql|mariadb):\/\//i.test(MYSQL_URL)) {
-    throw new Error('MYSQL_DATABASE_URL must use a mysql:// or mariadb:// URL.');
+  if (!/^(?:mysql2?|mariadb):\/\//i.test(MYSQL_URL)) {
+    throw new Error('MYSQL_DATABASE_URL must use a mysql://, mysql2://, or mariadb:// URL.');
   }
 
   const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.toLowerCase();
