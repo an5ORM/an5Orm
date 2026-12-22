@@ -179,29 +179,63 @@ export function parseSnapshotOptions(
   };
 }
 
+const NON_SQLITE_SCHEME_PREFIX = /^(?:postgres(?:ql)?|mysql2?|mariadb|mssql|sqlserver|googlesheets):/i;
+
+function extractAdoDataSource(connectionString: string): string | null {
+  if (!/^(?:data\s*source|datasource)\s*=/i.test(connectionString) && /^[a-z][a-z0-9+.-]*:/i.test(connectionString)) {
+    return null;
+  }
+  if (!connectionString.includes(';') && !/^(?:data\s*source|datasource)\s*=/i.test(connectionString)) {
+    return null;
+  }
+  for (const rawPart of connectionString.split(';')) {
+    const part = rawPart.trim();
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (key === 'datasource') {
+      return part.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '').trim();
+    }
+  }
+  return null;
+}
+
 /**
- * Resolves a file-backed SQLite connection string to an absolute file path,
- * returning `null` for non-SQLite or in-memory targets.
+ * Resolves a file-backed SQLite connection string (`sqlite:`, `file:`, `Data Source=`,
+ * or bare `.sqlite`/`.sqlite3`/`.db` paths with optional query/fragment parameters)
+ * to an absolute file path, returning `null` for non-SQLite or in-memory targets.
  */
 export function resolveSqliteFilePath(connectionString: string, rootDir = process.cwd()): string | null {
   const trimmed = connectionString.trim();
-  if (!trimmed) return null;
+  if (!trimmed || NON_SQLITE_SCHEME_PREFIX.test(trimmed)) return null;
+
+  const adoTarget = extractAdoDataSource(trimmed);
+  const candidate = adoTarget ?? trimmed;
+  if (!candidate) return null;
 
   let rawTarget: string | null = null;
-  if (/^(?:sqlite|file):/i.test(trimmed)) {
-    rawTarget = trimmed
+  if (/^(?:sqlite|file):/i.test(candidate)) {
+    const cleanUri = candidate.split('#')[0]!.split('?')[0]!.trim();
+    if (/^(?:sqlite|file):(?:\/\/\/?|\/\/localhost\/)?:memory:$/i.test(cleanUri)) {
+      return null;
+    }
+    rawTarget = cleanUri
+      .replace(/^(?:sqlite|file):\/\/localhost\//i, '/')
       .replace(/^(?:sqlite|file):\/\/\//i, '/')
       .replace(/^(?:sqlite|file):\/\//i, '')
       .replace(/^(?:sqlite|file):/i, '')
       .trim();
   } else {
-    const lower = trimmed.toLowerCase();
-    if (SQLITE_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
-      rawTarget = trimmed;
+    const cleanCandidate = candidate.split('#')[0]!.split('?')[0]!.trim();
+    if (/^:memory:$/i.test(cleanCandidate)) {
+      return null;
+    }
+    if (SQLITE_SUFFIXES.some((suffix) => cleanCandidate.toLowerCase().endsWith(suffix))) {
+      rawTarget = cleanCandidate;
     }
   }
 
-  if (!rawTarget || rawTarget === ':memory:' || rawTarget.startsWith(':memory:?')) {
+  if (!rawTarget || /^:memory:$/i.test(rawTarget)) {
     return null;
   }
 
@@ -212,7 +246,7 @@ function requireSqliteFilePath(connectionString: string, rootDir: string): strin
   const dbPath = resolveSqliteFilePath(connectionString, rootDir);
   if (!dbPath) {
     throw new Error(
-      'SQLite snapshots require a file-backed SQLite connection string (sqlite:, file:, or .sqlite/.sqlite3/.db path).',
+      'SQLite snapshots require a file-backed SQLite connection string (sqlite:, file:, Data Source=, or .sqlite/.sqlite3/.db path).',
     );
   }
   return dbPath;

@@ -1606,11 +1606,21 @@ test('resolveSqliteFilePath and snapshotSqliteIfNeeded handle schemes, dryRun/sk
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-sqlite-snap-unit-'));
   try {
     assert.strictEqual(resolveSqliteFilePath('sqlite::memory:', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('file::memory:?cache=shared', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('file:///:memory:', workDir), null);
     assert.strictEqual(resolveSqliteFilePath(':memory:', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('Data Source=:memory:', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('Data Source=sqlhost,1433;Initial Catalog=app', workDir), null);
     assert.strictEqual(resolveSqliteFilePath('postgres://user:pass@localhost:5432/app', workDir), null);
+    assert.strictEqual(resolveSqliteFilePath('sqlserver://localhost:1433;database=app.db', workDir), null);
     assert.strictEqual(resolveSqliteFilePath('sqlite:data/app.db', workDir), path.join(workDir, 'data', 'app.db'));
+    assert.strictEqual(resolveSqliteFilePath('sqlite:data/app.db?cache=shared', workDir), path.join(workDir, 'data', 'app.db'));
     assert.strictEqual(resolveSqliteFilePath('file:./local.sqlite', workDir), path.join(workDir, 'local.sqlite'));
+    assert.strictEqual(resolveSqliteFilePath('file:./local.sqlite?mode=rwc#main', workDir), path.join(workDir, 'local.sqlite'));
     assert.strictEqual(resolveSqliteFilePath('sqlite:///tmp/abs.sqlite3', workDir), '/tmp/abs.sqlite3');
+    assert.strictEqual(resolveSqliteFilePath('file://localhost/tmp/abs.db?mode=ro', workDir), '/tmp/abs.db');
+    assert.strictEqual(resolveSqliteFilePath('Data Source=./ado.db;Mode=ReadWrite', workDir), path.join(workDir, 'ado.db'));
+    assert.strictEqual(resolveSqliteFilePath('DataSource="quoted space.sqlite3";Cache=Shared', workDir), path.join(workDir, 'quoted space.sqlite3'));
     assert.strictEqual(resolveSqliteFilePath('bare.db', workDir), path.join(workDir, 'bare.db'));
 
     const dbPath = path.join(workDir, 'app.sqlite');
@@ -1618,6 +1628,10 @@ test('resolveSqliteFilePath and snapshotSqliteIfNeeded handle schemes, dryRun/sk
 
     assert.strictEqual(snapshotSqliteIfNeeded(`sqlite:${dbPath}`, { dryRun: true, rootDir: workDir }), undefined);
     assert.strictEqual(snapshotSqliteIfNeeded(`sqlite:${dbPath}`, { skipSnapshot: true, rootDir: workDir }), undefined);
+    const adoSnapRel = snapshotSqliteIfNeeded(`Data Source=${dbPath};Mode=ReadWrite`, { rootDir: workDir });
+    assert.ok(adoSnapRel && adoSnapRel.startsWith(path.join('.an5', 'snapshots')));
+    const queryUriSnapRel = snapshotSqliteIfNeeded(`file:${dbPath}?mode=rwc`, { rootDir: workDir });
+    assert.ok(queryUriSnapRel && queryUriSnapRel.startsWith(path.join('.an5', 'snapshots')));
 
     const created = [];
     for (let i = 0; i < 7; i++) {

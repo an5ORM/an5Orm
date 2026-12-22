@@ -197,6 +197,20 @@ test('listSqliteSnapshots, resolveSqliteSnapshot, and restoreSqliteSnapshot enfo
     assert.equal(fs.existsSync(`${dbPath}-shm`), false);
     assert.equal(fs.existsSync(`${dbPath}-journal`), false);
     assert.equal(restored.removedSidecars.length, 3);
+
+    // Listing and restoring also work seamlessly with ADO Data Source and file: query URIs.
+    const adoConn = `Data Source=${dbPath};Mode=ReadWrite`;
+    const fileQueryConn = `file:${dbPath}?mode=rwc`;
+    const listedAdo = listSqliteSnapshots(adoConn, workDir);
+    assert.ok(listedAdo.length > 0);
+    fs.writeFileSync(dbPath, 'state-before-file-query-restore', 'utf8');
+    const queryRestored = restoreSqliteSnapshot(fileQueryConn, {
+      snapshotName: createdNames[createdNames.length - 1],
+      rootDir: workDir,
+      maxSnapshots: 5,
+    });
+    assert.equal(fs.readFileSync(dbPath, 'utf8'), 'state-5');
+    assert.ok(queryRestored.backupRelativePath);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

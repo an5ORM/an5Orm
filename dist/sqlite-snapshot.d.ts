@@ -43,8 +43,9 @@ export interface SqliteRestoreResult {
  */
 export declare function parseSnapshotOptions(rawArgs: string[], defaultAction?: SnapshotAction): SnapshotOptions;
 /**
- * Resolves a file-backed SQLite connection string to an absolute file path,
- * returning `null` for non-SQLite or in-memory targets.
+ * Resolves a file-backed SQLite connection string (`sqlite:`, `file:`, `Data Source=`,
+ * or bare `.sqlite`/`.sqlite3`/`.db` paths with optional query/fragment parameters)
+ * to an absolute file path, returning `null` for non-SQLite or in-memory targets.
  */
 export declare function resolveSqliteFilePath(connectionString: string, rootDir?: string): string | null;
 /**
@@ -66,3 +67,4 @@ export declare function resolveSqliteSnapshot(connectionString: string, snapshot
  * optionally taking a pre-restore safety snapshot and clearing stale `-wal`/`-shm`/`-journal` sidecars.
  */
 export declare function restoreSqliteSnapshot(connectionString: string, options?: SqliteRestoreOptions): SqliteRestoreResult;
+//# sourceMappingURL=sqlite-snapshot.d.ts.map
