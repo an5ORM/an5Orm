@@ -1183,6 +1183,41 @@ model Session {
   assertIncludes(clientGo, 'c.findInsertedRow(ctx, []string{fmt.Sprintf("%s = %s", c.quoteName(idCol), c.ph(1))}, []interface{}{rawId}, "")');
 });
 
+test('DotnetGenerator emits ModelPrimaryKeys, ModelPrimaryKeyIsString, DB-generated PK Create, and keyed Upsert', async () => {
+  const models = await parse('dotnet-pk-create', `
+model Counter {
+  seq   INTEGER @id @default(autoincrement())
+  label TEXT?
+  @@map("counters")
+}
+
+model Session {
+  token TEXT @id @default(uuid())
+  note  TEXT?
+  @@map("sessions")
+}
+`, 'sqlite');
+
+  const dotnetDir = path.join(tmpRoot, 'dotnet-pk-create');
+  new DotnetGenerator(dotnetDir).generate(models);
+
+  const dbCtxCs = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
+  assertIncludes(dbCtxCs, 'public static readonly Dictionary<string, string> ModelPrimaryKeys');
+  assertIncludes(dbCtxCs, '{ "Counter", "seq" }');
+  assertIncludes(dbCtxCs, 'public static readonly Dictionary<string, bool> ModelPrimaryKeyIsString');
+  assertIncludes(dbCtxCs, '{ "Counter", false }');
+  assertIncludes(dbCtxCs, '{ "Session", true }');
+  assertIncludes(dbCtxCs, 'private static bool IsUnsetNonStringId(object val)');
+  assertIncludes(dbCtxCs, 'private long? ExecuteInsert(string query, Dictionary<string, object> parameters)');
+  assertIncludes(dbCtxCs, 'INSERT INTO {quotedTable} () VALUES ()');
+  assertIncludes(dbCtxCs, 'INSERT INTO {quotedTable} DEFAULT VALUES');
+  assertIncludes(dbCtxCs, 'QueryRaw($"{baseInsertSql} RETURNING *", sqlParams)');
+  assertIncludes(dbCtxCs, 'OUTPUT INSERTED.* DEFAULT VALUES');
+  assertIncludes(dbCtxCs, 'OUTPUT clause without an INTO clause');
+  assertIncludes(dbCtxCs, 'LastInsertedId');
+  assertIncludes(dbCtxCs, 'public T Upsert(T entity, string idColumnName = null)');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

@@ -1001,6 +1001,41 @@ ${(() => {
 })()}
         };
 
+        public static readonly Dictionary<string, string> ModelPrimaryKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+${(() => {
+  const seenModel = new Set<string>();
+  return models.flatMap(m => {
+    const idField = m.fields.find(f => f.isId) ?? m.fields[0];
+    const pkCol = idField ? idField.name : 'id';
+    return this.getAllPropertyVariations(m.name)
+      .filter(prop => { const l = prop.toLowerCase(); if (seenModel.has(l)) return false; seenModel.add(l); return true; })
+      .map(prop => `            { "${prop}", "${pkCol}" },`);
+  }).join('\n');
+})()}
+        };
+
+        public static readonly Dictionary<string, bool> ModelPrimaryKeyIsString = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+        {
+${(() => {
+  const seenModel = new Set<string>();
+  return models.flatMap(m => {
+    const idField = m.fields.find(f => f.isId) ?? m.fields[0];
+    const isStringPk = idField ? fieldKind(idField, this.provider) === 'string' : false;
+    return this.getAllPropertyVariations(m.name)
+      .filter(prop => { const l = prop.toLowerCase(); if (seenModel.has(l)) return false; seenModel.add(l); return true; })
+      .map(prop => `            { "${prop}", ${isStringPk ? 'true' : 'false'} },`);
+  }).join('\n');
+})()}
+        };
+
+        public static string ResolveIdField(string modelName)
+        {
+            if (!string.IsNullOrEmpty(modelName) && ModelPrimaryKeys.TryGetValue(modelName, out var pk) && !string.IsNullOrEmpty(pk))
+                return pk;
+            return "Id";
+        }
+
         public static readonly Dictionary<string, Dictionary<string, An5RelationDef>> RelationMap = new Dictionary<string, Dictionary<string, An5RelationDef>>(StringComparer.OrdinalIgnoreCase)
         {
 ${(() => {
@@ -2604,9 +2639,9 @@ ${(() => {
                             var item = new T();
                             foreach (var prop in properties)
                             {
-                                if (HasColumn(reader, prop.Name))
+                                if (TryGetReaderColumnName(reader, prop.Name, out var readerCol))
                                 {
-                                    var val = reader[prop.Name];
+                                    var val = reader[readerCol];
                                     if (val != DBNull.Value)
                                     {
                                         SetValue(prop, item, val);
@@ -2656,9 +2691,9 @@ ${(() => {
                             var item = new T();
                             foreach (var prop in properties)
                             {
-                                if (HasColumn(reader, prop.Name))
+                                if (TryGetReaderColumnName(reader, prop.Name, out var readerCol))
                                 {
-                                    var val = reader[prop.Name];
+                                    var val = reader[readerCol];
                                     if (val != DBNull.Value)
                                     {
                                         SetValue(prop, item, val);
@@ -2788,9 +2823,9 @@ ${(() => {
                             var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
                             foreach (var prop in properties)
                             {
-                                if (HasColumn(reader, prop.Name))
+                                if (TryGetReaderColumnName(reader, prop.Name, out var readerCol))
                                 {
-                                    var val = reader[prop.Name];
+                                    var val = reader[readerCol];
                                     if (val != DBNull.Value)
                                     {
                                         SetValue(prop, item, val);
@@ -3181,7 +3216,8 @@ ${(() => {
         {
             if (id is IAn5QueryArgs || id is IAn5WhereInput || id is IDictionary<string, object>)
                 return FindFirst(id);
-            return FindFirst($"{An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect)} = @id", new Dictionary<string, object> { { "id", id } });
+            var idCol = ResolvePrimaryKeyInfo(null).ColumnName;
+            return FindFirst($"{An5Provider.Quote(idCol, Dialect)} = @id", new Dictionary<string, object> { { "id", id } });
         }
 
         private static bool IsScalarColumn(PropertyInfo prop)
@@ -3192,53 +3228,271 @@ ${(() => {
             return false;
         }
 
-        public T Create(T entity)
+        private static bool HasKeyAttribute(PropertyInfo prop)
+        {
+            foreach (var attr in prop.GetCustomAttributes(true))
+            {
+                if (attr != null && attr.GetType().Name.Equals("KeyAttribute", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsUnsetNonStringId(object val)
+        {
+            if (val == null || val == DBNull.Value) return true;
+            if (val is Guid g) return g == Guid.Empty;
+            if (val is sbyte sb) return sb == 0;
+            if (val is byte b) return b == 0;
+            if (val is short sh) return sh == 0;
+            if (val is ushort ush) return ush == 0;
+            if (val is int iv) return iv == 0;
+            if (val is uint uiv) return uiv == 0u;
+            if (val is long lv) return lv == 0L;
+            if (val is ulong ulv) return ulv == 0UL;
+            return false;
+        }
+
+        private (PropertyInfo Prop, string ColumnName, bool IsString) ResolvePrimaryKeyInfo(string overrideName)
         {
             var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
-            var columns = new List<string>();
-            var values = new List<string>();
-            // Collected before the command exists; the provider creates the
-            // concrete parameter type, so binding has to wait for the command.
-            var sqlParams = new List<(string Name, object Value)>();
+            var metaIdCol = An5ClientMetadata.ResolveIdField(ModelName);
+            var targetName = !string.IsNullOrEmpty(overrideName) ? overrideName : metaIdCol;
 
-            foreach (var prop in properties)
+            PropertyInfo idProp = null;
+            if (!string.IsNullOrEmpty(overrideName))
             {
-                if (!IsScalarColumn(prop)) continue;
-                var val = prop.GetValue(entity);
-                if (val != null)
+                idProp = FindEntityProp(typeof(T), overrideName);
+            }
+            if (idProp == null)
+            {
+                foreach (var prop in properties)
                 {
-                    var col = An5ClientMetadata.ResolveColumn(ModelName, prop.Name);
-                    columns.Add(An5Provider.Quote(col, Dialect));
-                    values.Add("@" + prop.Name);
-                    sqlParams.Add((prop.Name, val));
+                    if (IsScalarColumn(prop) && HasKeyAttribute(prop))
+                    {
+                        idProp = prop;
+                        break;
+                    }
                 }
             }
+            if (idProp == null && !string.IsNullOrEmpty(targetName))
+            {
+                idProp = FindEntityProp(typeof(T), targetName);
+            }
+            if (idProp == null)
+            {
+                idProp = FindEntityProp(typeof(T), "Id");
+            }
 
-            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
-            string query = $"INSERT INTO {quotedTable} ({string.Join(", ", columns)}) VALUES ({string.Join(", ", values)})";
+            string colName = idProp != null
+                ? An5ClientMetadata.ResolveColumn(ModelName, idProp.Name)
+                : An5ClientMetadata.ResolveColumn(ModelName, targetName);
+
+            bool isString = false;
+            if (idProp != null)
+            {
+                var clrType = Nullable.GetUnderlyingType(idProp.PropertyType) ?? idProp.PropertyType;
+                if (An5ClientMetadata.ModelPrimaryKeyIsString.TryGetValue(ModelName ?? "", out var metaIsString))
+                    isString = metaIsString && clrType == typeof(string);
+                else
+                    isString = clrType == typeof(string);
+            }
+            return (idProp, colName, isString);
+        }
+
+        private int ExecuteStatement(string query, Dictionary<string, object> parameters)
+        {
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
             {
                 using (var cmd = CreateCommand(conn, query))
                 {
-                    foreach (var (name, value) in sqlParams) An5Provider.Bind(cmd, name, value);
-                    cmd.ExecuteNonQuery();
-                    if (!isTx)
+                    if (parameters != null)
                     {
-                        // Commit standard queries if not in transaction
+                        foreach (var kvp in parameters) An5Provider.Bind(cmd, kvp.Key, kvp.Value);
                     }
+                    return cmd.ExecuteNonQuery();
                 }
             }
             finally
             {
                 if (!isTx) conn.Dispose();
             }
-            return entity;
+        }
+
+        private long? ExecuteInsert(string query, Dictionary<string, object> parameters)
+        {
+            var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
+            try
+            {
+                using (var cmd = CreateCommand(conn, query))
+                {
+                    if (parameters != null)
+                    {
+                        foreach (var kvp in parameters) An5Provider.Bind(cmd, kvp.Key, kvp.Value);
+                    }
+                    cmd.ExecuteNonQuery();
+                    var lastIdProp = cmd.GetType().GetProperty("LastInsertedId", BindingFlags.Public | BindingFlags.Instance);
+                    if (lastIdProp != null)
+                    {
+                        var raw = lastIdProp.GetValue(cmd);
+                        if (raw != null && raw != DBNull.Value)
+                        {
+                            long parsed = Convert.ToInt64(raw);
+                            if (parsed != 0) return parsed;
+                        }
+                    }
+                    return null;
+                }
+            }
+            finally
+            {
+                if (!isTx) conn.Dispose();
+            }
+        }
+
+        private static void CopyScalarProperties(T source, T target)
+        {
+            if (source == null || target == null || ReferenceEquals(source, target)) return;
+            foreach (var prop in typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!prop.CanRead || !prop.CanWrite || !IsScalarColumn(prop)) continue;
+                prop.SetValue(target, prop.GetValue(source));
+            }
+        }
+
+        private T HydrateResult(List<T> rows, T target)
+        {
+            if (rows == null || rows.Count == 0) return target;
+            CopyScalarProperties(rows[0], target);
+            return rows[0];
+        }
+
+        public T Create(T entity)
+        {
+            if (entity == null) throw new ArgumentNullException(nameof(entity));
+            var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var (idProp, idColName, isStringPk) = ResolvePrimaryKeyInfo(null);
+
+            object explicitOrGeneratedId = null;
+            bool hasExplicitOrGeneratedId = false;
+            if (idProp != null && idProp.CanRead)
+            {
+                var curId = idProp.GetValue(entity);
+                if (isStringPk)
+                {
+                    if (curId == null || (curId is string s && s.Length == 0))
+                    {
+                        var generated = Guid.NewGuid().ToString();
+                        if (idProp.CanWrite) idProp.SetValue(entity, generated);
+                        explicitOrGeneratedId = generated;
+                        hasExplicitOrGeneratedId = true;
+                    }
+                    else
+                    {
+                        explicitOrGeneratedId = curId;
+                        hasExplicitOrGeneratedId = true;
+                    }
+                }
+                else if (!IsUnsetNonStringId(curId))
+                {
+                    explicitOrGeneratedId = curId;
+                    hasExplicitOrGeneratedId = true;
+                }
+            }
+
+            var columns = new List<string>();
+            var values = new List<string>();
+            // Collected before the command exists; the provider creates the
+            // concrete parameter type, so binding has to wait for the command.
+            var sqlParams = new Dictionary<string, object>();
+            var fallbackWhereParts = new List<string>();
+            var fallbackParams = new Dictionary<string, object>();
+
+            foreach (var prop in properties)
+            {
+                if (!IsScalarColumn(prop) || !prop.CanRead) continue;
+                if (idProp != null && prop.Name.Equals(idProp.Name, StringComparison.OrdinalIgnoreCase) && !hasExplicitOrGeneratedId)
+                    continue;
+                var val = prop.GetValue(entity);
+                if (val == null) continue;
+                var col = An5ClientMetadata.ResolveColumn(ModelName, prop.Name);
+                var quotedCol = An5Provider.Quote(col, Dialect);
+                columns.Add(quotedCol);
+                values.Add("@" + prop.Name);
+                sqlParams[prop.Name] = val;
+
+                var clrType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+                if (clrType != typeof(byte[]) && clrType != typeof(float[]) && clrType != typeof(double[]))
+                {
+                    fallbackWhereParts.Add($"{quotedCol} = @{prop.Name}");
+                    fallbackParams[prop.Name] = val;
+                }
+            }
+
+            var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
+            string baseInsertSql = columns.Count > 0
+                ? $"INSERT INTO {quotedTable} ({string.Join(", ", columns)}) VALUES ({string.Join(", ", values)})"
+                : (Dialect == An5Dialect.Mysql
+                    ? $"INSERT INTO {quotedTable} () VALUES ()"
+                    : $"INSERT INTO {quotedTable} DEFAULT VALUES");
+
+            if (hasExplicitOrGeneratedId && !string.IsNullOrEmpty(idColName))
+            {
+                ExecuteStatement(baseInsertSql, sqlParams);
+                var findSql = BuildFindSql($"{An5Provider.Quote(idColName, Dialect)} = @an5_pk_id", null, 1, null, null);
+                var rows = QueryRaw(findSql, new Dictionary<string, object> { { "an5_pk_id", explicitOrGeneratedId } });
+                return HydrateResult(rows, entity);
+            }
+
+            if (Dialect == An5Dialect.Postgres || Dialect == An5Dialect.Sqlite)
+            {
+                var rows = QueryRaw($"{baseInsertSql} RETURNING *", sqlParams);
+                if (rows.Count > 0) return HydrateResult(rows, entity);
+            }
+            else if (Dialect == An5Dialect.Mssql)
+            {
+                string mssqlInsert = columns.Count > 0
+                    ? $"INSERT INTO {quotedTable} ({string.Join(", ", columns)}) OUTPUT INSERTED.* VALUES ({string.Join(", ", values)})"
+                    : $"INSERT INTO {quotedTable} OUTPUT INSERTED.* DEFAULT VALUES";
+                try
+                {
+                    var rows = QueryRaw(mssqlInsert, sqlParams);
+                    if (rows.Count > 0) return HydrateResult(rows, entity);
+                }
+                catch (Exception err) when (err.Message != null && err.Message.IndexOf("OUTPUT clause without an INTO clause", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    ExecuteStatement(baseInsertSql, sqlParams);
+                }
+            }
+            else if (Dialect == An5Dialect.Mysql)
+            {
+                var generatedId = ExecuteInsert(baseInsertSql, sqlParams);
+                if (generatedId.HasValue && generatedId.Value != 0 && !string.IsNullOrEmpty(idColName))
+                {
+                    var findSql = BuildFindSql($"{An5Provider.Quote(idColName, Dialect)} = @an5_pk_id", null, 1, null, null);
+                    var rows = QueryRaw(findSql, new Dictionary<string, object> { { "an5_pk_id", generatedId.Value } });
+                    if (rows.Count > 0) return HydrateResult(rows, entity);
+                }
+            }
+            else
+            {
+                ExecuteStatement(baseInsertSql, sqlParams);
+            }
+
+            var fallbackWhere = fallbackWhereParts.Count > 0 ? string.Join(" AND ", fallbackWhereParts) : null;
+            var orderBy = !string.IsNullOrEmpty(idColName)
+                ? $"ORDER BY {An5Provider.Quote(idColName, Dialect)} DESC"
+                : null;
+            var fallbackSql = BuildFindSql(fallbackWhere, orderBy, 1, null, null);
+            var fallbackRows = QueryRaw(fallbackSql, fallbackParams);
+            return HydrateResult(fallbackRows, entity);
         }
 
         public T Update(T entity)
         {
             var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var (idProp, idColName, _) = ResolvePrimaryKeyInfo(null);
             var sets = new List<string>();
             // Collected before the command exists; the provider creates the
             // concrete parameter type, so binding has to wait for the command.
@@ -3249,7 +3503,7 @@ ${(() => {
             {
                 if (!IsScalarColumn(prop)) continue;
                 var val = prop.GetValue(entity);
-                if (prop.Name.Equals("Id", StringComparison.OrdinalIgnoreCase))
+                if (idProp != null && prop.Name.Equals(idProp.Name, StringComparison.OrdinalIgnoreCase))
                 {
                     idVal = val;
                 }
@@ -3268,7 +3522,7 @@ ${(() => {
 
             sqlParams.Add(("id", idVal));
             var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
-            var quotedIdCol = An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect);
+            var quotedIdCol = An5Provider.Quote(idColName, Dialect);
             string query = $"UPDATE {quotedTable} SET {string.Join(", ", sets)} WHERE {quotedIdCol} = @id";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
@@ -3289,7 +3543,7 @@ ${(() => {
         public bool Delete(object id)
         {
             var quotedTable = An5Provider.QuoteTable(TableName, Dialect);
-            var quotedIdCol = An5Provider.Quote(An5ClientMetadata.ResolveColumn(ModelName, "Id"), Dialect);
+            var quotedIdCol = An5Provider.Quote(ResolvePrimaryKeyInfo(null).ColumnName, Dialect);
             string query = $"DELETE FROM {quotedTable} WHERE {quotedIdCol} = @id";
             var conn = An5DbContext.GetActiveConnection(ConnectionString, out bool isTx);
             try
@@ -3422,13 +3676,19 @@ ${(() => {
             return DeleteMany(whereSql, parameters);
         }
 
-        public T Upsert(T entity, string idColumnName = "Id")
+        public T Upsert(T entity, string idColumnName = null)
         {
-            var prop = typeof(T).GetProperty(idColumnName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (prop == null) throw new InvalidOperationException($"Property '{idColumnName}' not found on entity.");
+            if (entity == null) throw new ArgumentNullException(nameof(entity));
+            var (prop, idCol, isStringPk) = ResolvePrimaryKeyInfo(idColumnName);
+            if (prop == null) throw new InvalidOperationException($"Primary key property '{idColumnName ?? An5ClientMetadata.ResolveIdField(ModelName)}' not found on entity.");
             var idVal = prop.GetValue(entity);
-            var existing = idVal != null ? FindUnique(idVal) : default;
-            if (existing != null) return Update(entity);
+            bool hasId = idVal != null && (isStringPk ? !(idVal is string s && s.Length == 0) : !IsUnsetNonStringId(idVal));
+            if (hasId)
+            {
+                var findSql = BuildFindSql($"{An5Provider.Quote(idCol, Dialect)} = @an5_pk_id", null, 1, null, null);
+                var existing = QueryRaw(findSql, new Dictionary<string, object> { { "an5_pk_id", idVal } });
+                if (existing.Count > 0) return Update(entity);
+            }
             return Create(entity);
         }
 
@@ -4091,6 +4351,23 @@ ${(() => {
                 if (reader.GetName(i).Equals(columnName, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
+            return false;
+        }
+
+        private bool TryGetReaderColumnName(DbDataReader reader, string propName, out string matchedCol)
+        {
+            if (HasColumn(reader, propName))
+            {
+                matchedCol = propName;
+                return true;
+            }
+            var resolved = An5ClientMetadata.ResolveColumn(ModelName, propName);
+            if (!string.IsNullOrEmpty(resolved) && HasColumn(reader, resolved))
+            {
+                matchedCol = resolved;
+                return true;
+            }
+            matchedCol = null;
             return false;
         }
     }
