@@ -1218,6 +1218,38 @@ model Session {
   assertIncludes(dbCtxCs, 'public T Upsert(T entity, string idColumnName = null)');
 });
 
+test('GolangGenerator, RustGenerator, and SwiftGenerator align ADO and URI connection parity', async () => {
+  const models = await parse('multi-dialect-parity', `
+model Item {
+  id   INTEGER @id @default(autoincrement())
+  name TEXT
+  @@map("items")
+}
+`, 'sqlite');
+
+  const goDir = path.join(tmpRoot, 'parity-go');
+  const rustDir = path.join(tmpRoot, 'parity-rust');
+  const swiftDir = path.join(tmpRoot, 'parity-swift');
+
+  new GolangGenerator(goDir).generate(models);
+  new RustGenerator(rustDir).generate(models);
+  new SwiftGenerator(swiftDir).generate(models);
+
+  const clientGo = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(clientGo, 'func hasSqliteAdoDataSource(lower string) bool');
+  assertIncludes(clientGo, 'strings.HasPrefix(l, "mssql://") || strings.HasPrefix(l, "sqlserver://")');
+  assertIncludes(clientGo, 'if key == "datasource"');
+
+  const filtersRs = fs.readFileSync(path.join(rustDir, 'src', 'filters.rs'), 'utf8');
+  assertIncludes(filtersRs, 'fn has_sqlite_ado_data_source(lower: &str) -> bool');
+  assertIncludes(filtersRs, 'l.starts_with("mssql://") || l.starts_with("sqlserver://")');
+  assertIncludes(filtersRs, 'l.contains("allowpublickeyretrieval=")');
+
+  const dbSwift = fs.readFileSync(path.join(swiftDir, 'Sources', 'An5Client', 'An5Db.swift'), 'utf8');
+  assertIncludes(dbSwift, 'if key == "datasource"');
+  assertIncludes(dbSwift, 'if bare.lowercased() == "/:memory:" || bare.lowercased() == ":memory:"');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

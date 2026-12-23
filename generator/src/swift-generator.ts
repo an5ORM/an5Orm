@@ -1267,10 +1267,41 @@ ${Array.from(unique.values())
     }
 
     private static func path(_ connectionString: String) -> String {
-        for prefix in ["sqlite:///", "sqlite://", "sqlite:"] where connectionString.hasPrefix(prefix) {
-            return String(connectionString.dropFirst(prefix.count))
+        var target = connectionString.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lower = target.lowercased()
+        if !lower.hasPrefix("sqlite:") && !lower.hasPrefix("file:")
+            && (lower.hasPrefix("data source=") || lower.hasPrefix("datasource=")
+                || (target.contains(";") && target.contains("="))) {
+            for rawPart in target.split(separator: ";") {
+                let part = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let eq = part.firstIndex(of: "=") else { continue }
+                let key = part[..<eq]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                    .replacingOccurrences(of: " ", with: "")
+                if key == "datasource" {
+                    target = part[part.index(after: eq)...]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\\"'"))
+                    lower = target.lowercased()
+                    break
+                }
+            }
         }
-        return connectionString
+        if lower.hasPrefix("sqlite://") {
+            let rest = String(target.dropFirst("sqlite://".count))
+            let bare = rest.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rest
+            if bare.lowercased() == "/:memory:" || bare.lowercased() == ":memory:" {
+                return ":memory:"
+            }
+            return bare
+        }
+        if lower.hasPrefix("sqlite:") {
+            let rest = String(target.dropFirst("sqlite:".count))
+            let bare = rest.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rest
+            return bare.lowercased() == ":memory:" ? ":memory:" : bare
+        }
+        return target
     }
 }
 `;

@@ -424,17 +424,79 @@ const (
 \tDialectMysql    Dialect = "mysql"
 )
 
+// parseAdoKeywordPairs extracts lower-cased keyword/value pairs from ADO or libpq strings.
+func parseAdoKeywordPairs(lower string) map[string]string {
+\tpairs := map[string]string{}
+\tvar parts []string
+\tif strings.Contains(lower, ";") {
+\t\tparts = strings.Split(lower, ";")
+\t} else if strings.Count(lower, "=") > 1 {
+\t\tparts = strings.Fields(lower)
+\t} else {
+\t\tparts = []string{lower}
+\t}
+\tfor _, rawPart := range parts {
+\t\tpart := strings.TrimSpace(rawPart)
+\t\teq := strings.IndexByte(part, '=')
+\t\tif eq < 0 {
+\t\t\tcontinue
+\t\t}
+\t\tkey := strings.ReplaceAll(strings.TrimSpace(part[:eq]), " ", "")
+\t\tval := strings.TrimSpace(part[eq+1:])
+\t\tval = strings.Trim(val, "\\"'")
+\t\tpairs[key] = val
+\t}
+\treturn pairs
+}
+
+func hasSqliteAdoDataSource(lower string) bool {
+\tval, ok := parseAdoKeywordPairs(lower)["datasource"]
+\tif !ok {
+\t\treturn false
+\t}
+\tbase := val
+\tif qIdx := strings.IndexByte(base, '?'); qIdx >= 0 {
+\t\tbase = base[:qIdx]
+\t}
+\treturn val == ":memory:" || strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".sqlite") || strings.HasSuffix(base, ".sqlite3")
+}
+
 // detectDialect infers dialect from a connection string.
 func detectDialect(connStr string) Dialect {
-\tl := strings.ToLower(strings.TrimSpace(connStr))
-\tif strings.HasPrefix(l, "postgres://") || strings.HasPrefix(l, "postgresql://") || strings.Contains(l, "port=5432") {
+\ttrimmed := strings.TrimSpace(connStr)
+\tl := strings.ToLower(trimmed)
+\tif l == "" {
+\t\treturn DialectMssql
+\t}
+\tif strings.HasPrefix(l, "postgres://") || strings.HasPrefix(l, "postgresql://") {
 \t\treturn DialectPostgres
 \t}
-\tif strings.HasPrefix(l, "mysql://") || strings.HasPrefix(l, "mysql2://") || strings.HasPrefix(l, "mariadb://") || strings.Contains(l, "port=3306") || strings.Contains(l, "@tcp(") || strings.Contains(l, "@unix(") {
+\tif strings.HasPrefix(l, "mysql://") || strings.HasPrefix(l, "mysql2://") || strings.HasPrefix(l, "mariadb://") || strings.Contains(l, "@tcp(") || strings.Contains(l, "@unix(") {
 \t\treturn DialectMysql
 \t}
-\tif l == "sqlite" || strings.HasPrefix(l, "sqlite://") || strings.HasPrefix(l, "sqlite:") || strings.HasPrefix(l, "file:") || strings.HasSuffix(l, ".db") || strings.HasSuffix(l, ".sqlite") || strings.HasSuffix(l, ".sqlite3") || l == ":memory:" {
+\tif strings.HasPrefix(l, "mssql://") || strings.HasPrefix(l, "sqlserver://") {
+\t\treturn DialectMssql
+\t}
+\tbasePath := l
+\tif qIdx := strings.IndexByte(basePath, '?'); qIdx >= 0 {
+\t\tbasePath = basePath[:qIdx]
+\t}
+\tif l == "sqlite" || l == ":memory:" || strings.HasPrefix(l, "sqlite://") || strings.HasPrefix(l, "sqlite:") || strings.HasPrefix(l, "file:") || strings.HasSuffix(basePath, ".db") || strings.HasSuffix(basePath, ".sqlite") || strings.HasSuffix(basePath, ".sqlite3") || hasSqliteAdoDataSource(l) {
 \t\treturn DialectSqlite
+\t}
+\tpairs := parseAdoKeywordPairs(l)
+\tif pairs["port"] == "3306" || func() bool { _, ok := pairs["allowpublickeyretrieval"]; return ok }() || func() bool { _, ok := pairs["allowuservariables"]; return ok }() {
+\t\treturn DialectMysql
+\t}
+\tif pairs["port"] == "5432" {
+\t\treturn DialectPostgres
+\t}
+\tif _, hasHost := pairs["host"]; hasHost {
+\t\tfor _, hint := range []string{"dbname", "sslmode", "username", "database", "user", "userid", "uid", "password", "pwd"} {
+\t\t\tif _, ok := pairs[hint]; ok {
+\t\t\t\treturn DialectPostgres
+\t\t\t}
+\t\t}
 \t}
 \treturn DialectMssql
 }
@@ -569,10 +631,27 @@ func NormalizeMysqlDsn(connStr string) string {
 \treturn dsn
 }
 
-// NormalizeSqliteDsn strips an5 SQLite prefixes such as "sqlite:" and "sqlite:///".
+// NormalizeSqliteDsn strips an5 SQLite prefixes such as "sqlite:", "sqlite:///", and ADO "Data Source=...".
 func NormalizeSqliteDsn(connStr string) string {
 \ttrimmed := strings.TrimSpace(connStr)
 \tlower := strings.ToLower(trimmed)
+\tif !strings.HasPrefix(lower, "sqlite:") && !strings.HasPrefix(lower, "file:") && (strings.HasPrefix(lower, "data source=") || strings.HasPrefix(lower, "datasource=") || (strings.Contains(trimmed, ";") && strings.Contains(trimmed, "="))) {
+\t\tfor _, rawPart := range strings.Split(trimmed, ";") {
+\t\t\tpart := strings.TrimSpace(rawPart)
+\t\t\teq := strings.IndexByte(part, '=')
+\t\t\tif eq < 0 {
+\t\t\t\tcontinue
+\t\t\t}
+\t\t\tkey := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(part[:eq])), " ", "")
+\t\t\tif key == "datasource" {
+\t\t\t\tval := strings.TrimSpace(part[eq+1:])
+\t\t\t\tval = strings.Trim(val, "\\"'")
+\t\t\t\ttrimmed = val
+\t\t\t\tlower = strings.ToLower(trimmed)
+\t\t\t\tbreak
+\t\t\t}
+\t\t}
+\t}
 \tif strings.HasPrefix(lower, "sqlite://") {
 \t\trest := trimmed[len("sqlite://"):]
 \t\tif rest == "/:memory:" || rest == ":memory:" {
