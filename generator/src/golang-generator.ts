@@ -105,7 +105,8 @@ package an5client
       const goType = this.mapGoType(field, field.isOptional);
       const jsonTag = field.isOptional ? `${this.toCamelCase(field.name)},omitempty` : this.toCamelCase(field.name);
       const dbTag = this.toSnakeCase(field.name);
-      content += `\t${this.capitalize(field.name)} ${goType} \`json:"${jsonTag}" db:"${dbTag}"\`\n`;
+      const pkTag = field.isId ? ' pk:"true"' : '';
+      content += `\t${this.capitalize(field.name)} ${goType} \`json:"${jsonTag}" db:"${dbTag}"${pkTag}\`\n`;
     }
 
     if (model.relations.length > 0) {
@@ -158,6 +159,16 @@ var ModelToTable = map[string]string{
       const pkCol = idField ? this.toSnakeCase(idField.name) : 'id';
       for (const prop of this.getAllPropertyVariations(model.name)) {
         content += `\t"${prop}": "${pkCol}",\n`;
+      }
+    }
+    content += `}\n\n`;
+
+    content += `// ModelPrimaryKeyIsString reports whether a model's primary key column uses a string SQL type.\nvar ModelPrimaryKeyIsString = map[string]bool{\n`;
+    for (const model of models) {
+      const idField = model.fields.find(f => f.isId) ?? model.fields[0];
+      const isStringPk = idField ? fieldKind(idField, this.provider) === 'string' : false;
+      for (const prop of this.getAllPropertyVariations(model.name)) {
+        content += `\t"${prop}": ${isStringPk ? 'true' : 'false'},\n`;
       }
     }
     content += `}\n\n`;
@@ -249,6 +260,7 @@ package an5client
 
 import (
 \t"context"
+\t"crypto/rand"
 \t"database/sql"
 \t"encoding/json"
 \t"fmt"
@@ -1827,14 +1839,179 @@ func (c *TableClient[T]) Count(ctx context.Context, args interface{}) (int64, er
 \treturn cnt, err
 }
 
-// Create inserts a new record and returns it.
+func generateAn5UUID() string {
+\tvar b [16]byte
+\tif _, err := rand.Read(b[:]); err != nil {
+\t\treturn fmt.Sprintf("an5-%d", time.Now().UnixNano())
+\t}
+\tb[6] = (b[6] & 0x0f) | 0x40
+\tb[8] = (b[8] & 0x3f) | 0x80
+\treturn fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func resolveModelPrimaryKeyMeta(modelName string) (string, bool, bool) {
+\tpkCol := ""
+\tif v, ok := ModelPrimaryKeys[modelName]; ok {
+\t\tpkCol = v
+\t} else {
+\t\tfor k, v := range ModelPrimaryKeys {
+\t\t\tif strings.EqualFold(k, modelName) {
+\t\t\t\tpkCol = v
+\t\t\t\tbreak
+\t\t\t}
+\t\t}
+\t}
+\tif isStr, ok := ModelPrimaryKeyIsString[modelName]; ok {
+\t\treturn pkCol, isStr, true
+\t}
+\tfor k, isStr := range ModelPrimaryKeyIsString {
+\t\tif strings.EqualFold(k, modelName) {
+\t\t\treturn pkCol, isStr, true
+\t\t}
+\t}
+\treturn pkCol, false, false
+}
+
+func isStringReflectType(t reflect.Type) bool {
+\tfor t.Kind() == reflect.Ptr {
+\t\tt = t.Elem()
+\t}
+\treturn t.Kind() == reflect.String
+}
+
+func unwrapReflectValue(v reflect.Value) (interface{}, bool) {
+\tif !v.IsValid() {
+\t\treturn nil, false
+\t}
+\tif v.Kind() == reflect.Ptr {
+\t\tif v.IsNil() {
+\t\t\treturn nil, false
+\t\t}
+\t\treturn v.Elem().Interface(), true
+\t}
+\tif v.IsZero() {
+\t\treturn nil, false
+\t}
+\treturn v.Interface(), true
+}
+
+func (c *TableClient[T]) resolvePrimaryKeyIndex(typ reflect.Type) (int, string, bool) {
+\tfor typ.Kind() == reflect.Ptr {
+\t\ttyp = typ.Elem()
+\t}
+\tif typ.Kind() != reflect.Struct {
+\t\treturn -1, "", false
+\t}
+\tmetaPk, metaIsString, hasMetaIsString := resolveModelPrimaryKeyMeta(c.ModelName)
+
+\tresolveIsString := func(sf reflect.StructField) bool {
+\t\tif hasMetaIsString {
+\t\t\treturn metaIsString && isStringReflectType(sf.Type)
+\t\t}
+\t\treturn isStringReflectType(sf.Type)
+\t}
+
+\tfor i := 0; i < typ.NumField(); i++ {
+\t\tsf := typ.Field(i)
+\t\tif sf.Tag.Get("pk") == "true" {
+\t\t\tcol := sf.Tag.Get("db")
+\t\t\tif col == "" || col == "-" {
+\t\t\t\tcol = goToSnakeCase(sf.Name)
+\t\t\t}
+\t\t\treturn i, col, resolveIsString(sf)
+\t\t}
+\t}
+\tif metaPk != "" {
+\t\tfor i := 0; i < typ.NumField(); i++ {
+\t\t\tsf := typ.Field(i)
+\t\t\tcol := sf.Tag.Get("db")
+\t\t\tif col != "" && col != "-" && strings.EqualFold(col, metaPk) {
+\t\t\t\treturn i, col, resolveIsString(sf)
+\t\t\t}
+\t\t}
+\t}
+\tfor i := 0; i < typ.NumField(); i++ {
+\t\tsf := typ.Field(i)
+\t\tcol := sf.Tag.Get("db")
+\t\tif col != "" && col != "-" && strings.EqualFold(col, "id") {
+\t\t\treturn i, col, resolveIsString(sf)
+\t\t}
+\t}
+\tfor i := 0; i < typ.NumField(); i++ {
+\t\tsf := typ.Field(i)
+\t\tcol := sf.Tag.Get("db")
+\t\tif col == "" && strings.EqualFold(sf.Name, "id") {
+\t\t\treturn i, "id", resolveIsString(sf)
+\t\t}
+\t}
+\treturn -1, "", false
+}
+
+func (c *TableClient[T]) findInsertedRow(ctx context.Context, whereParts []string, whereArgs []interface{}, orderByCol string) (*T, error) {
+\tclause := strings.Join(whereParts, " AND ")
+\torderBy := ""
+\tif orderByCol != "" {
+\t\torderBy = "ORDER BY " + c.quoteName(orderByCol) + " DESC"
+\t}
+\tselectSQL := c.buildSelectQuery(c.TableName, nil, clause, orderBy, true, 1, 0)
+\trows, err := c.queryAndScan(ctx, selectSQL, whereArgs...)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tif len(rows) == 0 {
+\t\treturn nil, nil
+\t}
+\treturn &rows[0], nil
+}
+
+// Create inserts a new record and returns it, retrieving database-generated
+// primary keys and server defaults across dialects.
 func (c *TableClient[T]) Create(ctx context.Context, entity *T) (*T, error) {
-\tval := reflect.ValueOf(entity).Elem()
-\ttyp := val.Type()
+\tif entity == nil {
+\t\treturn nil, fmt.Errorf("create requires a non-nil entity")
+\t}
+\torigVal := reflect.ValueOf(entity)
+\tif origVal.Kind() != reflect.Ptr || origVal.IsNil() {
+\t\treturn nil, fmt.Errorf("create requires a non-nil entity pointer")
+\t}
+\telem := origVal.Elem()
+\ttyp := elem.Type()
+\tworkPtr := reflect.New(typ)
+\tval := workPtr.Elem()
+\tval.Set(elem)
+
+\tidIdx, idCol, idIsString := c.resolvePrimaryKeyIndex(typ)
+\tvar explicitOrGeneratedId interface{}
+\thasExplicitOrGeneratedId := false
+\tif idIdx >= 0 {
+\t\tidField := val.Field(idIdx)
+\t\tif rawId, ok := unwrapReflectValue(idField); ok {
+\t\t\tif strId, isStr := rawId.(string); !isStr || strId != "" {
+\t\t\t\texplicitOrGeneratedId = rawId
+\t\t\t\thasExplicitOrGeneratedId = true
+\t\t\t}
+\t\t}
+\t\tif !hasExplicitOrGeneratedId && idIsString && idField.CanSet() {
+\t\t\tuuid := generateAn5UUID()
+\t\t\tif idField.Kind() == reflect.String {
+\t\t\t\tidField.SetString(uuid)
+\t\t\t\texplicitOrGeneratedId = uuid
+\t\t\t\thasExplicitOrGeneratedId = true
+\t\t\t} else if idField.Kind() == reflect.Ptr && idField.Type().Elem().Kind() == reflect.String {
+\t\t\t\tptr := reflect.New(idField.Type().Elem())
+\t\t\t\tptr.Elem().SetString(uuid)
+\t\t\t\tidField.Set(ptr)
+\t\t\t\texplicitOrGeneratedId = uuid
+\t\t\t\thasExplicitOrGeneratedId = true
+\t\t\t}
+\t\t}
+\t}
 
 \tvar cols []string
 \tvar phs []string
 \tvar args []interface{}
+\tvar fallbackParts []string
+\tvar fallbackArgs []interface{}
 
 \tfor i := 0; i < typ.NumField(); i++ {
 \t\tfield := typ.Field(i)
@@ -1842,20 +2019,111 @@ func (c *TableClient[T]) Create(ctx context.Context, entity *T) (*T, error) {
 \t\tif dbTag == "" || dbTag == "-" {
 \t\t\tcontinue
 \t\t}
+\t\tif i == idIdx && !hasExplicitOrGeneratedId {
+\t\t\tcontinue
+\t\t}
 \t\tfieldVal := val.Field(i)
-\t\tif !fieldVal.IsZero() {
-\t\t\tcols = append(cols, c.quoteName(dbTag))
-\t\t\targs = append(args, encodeVectorArg(fieldVal.Interface()))
-\t\t\tphs = append(phs, c.ph(len(args)))
+\t\tif fieldVal.IsZero() {
+\t\t\tcontinue
+\t\t}
+\t\tcols = append(cols, c.quoteName(dbTag))
+\t\tencoded := encodeVectorArg(fieldVal.Interface())
+\t\targs = append(args, encoded)
+\t\tphs = append(phs, c.ph(len(args)))
+
+\t\t// Binary/vector payloads are omitted from equality fallback filters so
+\t\t// providers that forbid '=' on blobs (e.g. SQL Server IMAGE/VARBINARY) succeed.
+\t\tif _, isBytes := encoded.([]byte); !isBytes && !isVectorGoType(field.Type) {
+\t\t\tif rawVal, ok := unwrapReflectValue(fieldVal); ok {
+\t\t\t\tfallbackArgs = append(fallbackArgs, rawVal)
+\t\t\t\tfallbackParts = append(fallbackParts, fmt.Sprintf("%s = %s", c.quoteName(dbTag), c.ph(len(fallbackArgs))))
+\t\t\t}
 \t\t}
 \t}
 
-\tquery := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", c.quoteTable(), strings.Join(cols, ", "), strings.Join(phs, ", "))
-\t_, err := c.DB.ExecContext(ctx, query, args...)
-\tif err != nil {
-\t\treturn nil, err
+\tvar baseInsertSQL string
+\tif len(cols) > 0 {
+\t\tbaseInsertSQL = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", c.quoteTable(), strings.Join(cols, ", "), strings.Join(phs, ", "))
+\t} else if c.Dialect == DialectMysql {
+\t\tbaseInsertSQL = fmt.Sprintf("INSERT INTO %s () VALUES ()", c.quoteTable())
+\t} else {
+\t\tbaseInsertSQL = fmt.Sprintf("INSERT INTO %s DEFAULT VALUES", c.quoteTable())
 \t}
-\treturn entity, nil
+
+\tcommitResult := func(created T) *T {
+\t\t*entity = created
+\t\tcopyOut := created
+\t\treturn &copyOut
+\t}
+
+\tif hasExplicitOrGeneratedId && idCol != "" {
+\t\tif _, err := c.DB.ExecContext(ctx, baseInsertSQL, args...); err != nil {
+\t\t\treturn nil, err
+\t\t}
+\t\tfound, findErr := c.findInsertedRow(ctx, []string{fmt.Sprintf("%s = %s", c.quoteName(idCol), c.ph(1))}, []interface{}{explicitOrGeneratedId}, "")
+\t\tif findErr == nil && found != nil {
+\t\t\treturn commitResult(*found), nil
+\t\t}
+\t\treturn commitResult(val.Interface().(T)), nil
+\t}
+
+\tswitch c.Dialect {
+\tcase DialectPostgres, DialectSqlite:
+\t\tscanned, err := c.queryAndScan(ctx, baseInsertSQL+" RETURNING *", args...)
+\t\tif err != nil {
+\t\t\treturn nil, err
+\t\t}
+\t\tif len(scanned) > 0 {
+\t\t\treturn commitResult(scanned[0]), nil
+\t\t}
+\tcase DialectMssql:
+\t\tvar mssqlInsertSQL string
+\t\tif len(cols) > 0 {
+\t\t\tmssqlInsertSQL = fmt.Sprintf("INSERT INTO %s (%s) OUTPUT INSERTED.* VALUES (%s)", c.quoteTable(), strings.Join(cols, ", "), strings.Join(phs, ", "))
+\t\t} else {
+\t\t\tmssqlInsertSQL = fmt.Sprintf("INSERT INTO %s OUTPUT INSERTED.* DEFAULT VALUES", c.quoteTable())
+\t\t}
+\t\tscanned, err := c.queryAndScan(ctx, mssqlInsertSQL, args...)
+\t\tif err != nil {
+\t\t\tif !strings.Contains(strings.ToLower(err.Error()), "output clause without an into clause") {
+\t\t\t\treturn nil, err
+\t\t\t}
+\t\t\tif _, execErr := c.DB.ExecContext(ctx, baseInsertSQL, args...); execErr != nil {
+\t\t\t\treturn nil, execErr
+\t\t\t}
+\t\t} else if len(scanned) > 0 {
+\t\t\treturn commitResult(scanned[0]), nil
+\t\t}
+\tcase DialectMysql:
+\t\tres, err := c.DB.ExecContext(ctx, baseInsertSQL, args...)
+\t\tif err != nil {
+\t\t\treturn nil, err
+\t\t}
+\t\tif idCol != "" {
+\t\t\tif lastID, idErr := res.LastInsertId(); idErr == nil && lastID != 0 {
+\t\t\t\tfound, findErr := c.findInsertedRow(ctx, []string{fmt.Sprintf("%s = %s", c.quoteName(idCol), c.ph(1))}, []interface{}{lastID}, "")
+\t\t\t\tif findErr != nil {
+\t\t\t\t\treturn nil, findErr
+\t\t\t\t}
+\t\t\t\tif found != nil {
+\t\t\t\t\treturn commitResult(*found), nil
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\tdefault:
+\t\tif _, err := c.DB.ExecContext(ctx, baseInsertSQL, args...); err != nil {
+\t\t\treturn nil, err
+\t\t}
+\t}
+
+\tfound, findErr := c.findInsertedRow(ctx, fallbackParts, fallbackArgs, idCol)
+\tif findErr != nil {
+\t\treturn nil, findErr
+\t}
+\tif found != nil {
+\t\treturn commitResult(*found), nil
+\t}
+\treturn commitResult(val.Interface().(T)), nil
 }
 
 // CreateMany inserts multiple records and returns count.
@@ -1940,7 +2208,11 @@ func (c *TableClient[T]) UpdateMany(ctx context.Context, whereArgs interface{}, 
 
 // Delete removes a record by primary key value.
 func (c *TableClient[T]) Delete(ctx context.Context, id interface{}) (bool, error) {
-\tquery := fmt.Sprintf("DELETE FROM %s WHERE %s = %s", c.quoteTable(), c.quoteName("id"), c.ph(1))
+\t_, idCol, _ := c.resolvePrimaryKeyIndex(reflect.TypeOf((*T)(nil)).Elem())
+\tif idCol == "" {
+\t\tidCol = "id"
+\t}
+\tquery := fmt.Sprintf("DELETE FROM %s WHERE %s = %s", c.quoteTable(), c.quoteName(idCol), c.ph(1))
 \tres, err := c.DB.ExecContext(ctx, query, id)
 \tif err != nil {
 \t\treturn false, err
@@ -1968,12 +2240,17 @@ func (c *TableClient[T]) DeleteMany(ctx context.Context, args interface{}) (int6
 
 // Upsert creates or updates entity based on its primary key.
 func (c *TableClient[T]) Upsert(ctx context.Context, entity *T) (*T, error) {
+\tif entity == nil {
+\t\treturn nil, fmt.Errorf("upsert requires a non-nil entity")
+\t}
 \tval := reflect.ValueOf(entity).Elem()
-\tidField := findFieldByDbTag(val, "id")
-\tif idField.IsValid() && !idField.IsZero() {
-\t\texisting, err := c.FindUnique(ctx, nil)
-\t\tif err == nil && existing != nil {
-\t\t\treturn c.Update(ctx, entity)
+\tidIdx, idCol, _ := c.resolvePrimaryKeyIndex(val.Type())
+\tif idIdx >= 0 && idCol != "" {
+\t\tif rawId, ok := unwrapReflectValue(val.Field(idIdx)); ok {
+\t\t\texisting, err := c.findInsertedRow(ctx, []string{fmt.Sprintf("%s = %s", c.quoteName(idCol), c.ph(1))}, []interface{}{rawId}, "")
+\t\t\tif err == nil && existing != nil {
+\t\t\t\treturn c.Update(ctx, entity)
+\t\t\t}
 \t\t}
 \t}
 \treturn c.Create(ctx, entity)

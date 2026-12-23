@@ -1141,6 +1141,48 @@ model User {
   assertIncludes(clientGo, 'return fmt.Sprintf("@p%d", n)');
 });
 
+test('GolangGenerator emits DB-generated PK retrieval, default inserts, and keyed Upsert', async () => {
+  const models = await parse('go-pk-create', `
+model Counter {
+  seq   INTEGER @id @default(autoincrement())
+  label TEXT?
+  @@map("counters")
+}
+
+model Session {
+  token TEXT @id @default(uuid())
+  note  TEXT?
+  @@map("sessions")
+}
+`, 'postgres');
+
+  const goDir = path.join(tmpRoot, 'go-pk-create');
+  new GolangGenerator(goDir).generate(models);
+
+  const counterGo = fs.readFileSync(path.join(goDir, 'Counter.go'), 'utf8');
+  assertIncludes(counterGo, 'db:"seq" pk:"true"');
+
+  const metaGo = fs.readFileSync(path.join(goDir, 'metadata.go'), 'utf8');
+  assertIncludes(metaGo, 'ModelPrimaryKeys');
+  assertIncludes(metaGo, '"Counter": "seq"');
+  assertIncludes(metaGo, 'var ModelPrimaryKeyIsString = map[string]bool');
+  assertIncludes(metaGo, '"Counter": false');
+  assertIncludes(metaGo, '"Session": true');
+
+  const clientGo = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(clientGo, 'func generateAn5UUID() string');
+  assertIncludes(clientGo, 'func (c *TableClient[T]) resolvePrimaryKeyIndex(typ reflect.Type)');
+  assertIncludes(clientGo, 'func (c *TableClient[T]) findInsertedRow(');
+  assertIncludes(clientGo, 'INSERT INTO %s DEFAULT VALUES');
+  assertIncludes(clientGo, 'INSERT INTO %s () VALUES ()');
+  assertIncludes(clientGo, 'baseInsertSQL+" RETURNING *"');
+  assertIncludes(clientGo, 'INSERT INTO %s (%s) OUTPUT INSERTED.* VALUES (%s)');
+  assertIncludes(clientGo, 'INSERT INTO %s OUTPUT INSERTED.* DEFAULT VALUES');
+  assertIncludes(clientGo, 'output clause without an into clause');
+  assertIncludes(clientGo, 'res.LastInsertId()');
+  assertIncludes(clientGo, 'c.findInsertedRow(ctx, []string{fmt.Sprintf("%s = %s", c.quoteName(idCol), c.ph(1))}, []interface{}{rawId}, "")');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()
