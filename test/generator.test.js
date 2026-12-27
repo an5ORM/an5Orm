@@ -311,6 +311,10 @@ testIf(hasAn5Client, 'an5Client/dotnet files exist with complete CRUD methods', 
   assertIncludes(dbCtxContent, 'public int UpdateMany(');
   assertIncludes(dbCtxContent, 'public int DeleteMany(');
   assertIncludes(dbCtxContent, 'public T Upsert(');
+  assertIncludes(dbCtxContent, 'public interface IVectorStoreProvider');
+  assertIncludes(dbCtxContent, 'public sealed class NBaseVectorClient');
+  assertIncludes(dbCtxContent, 'public int IndexVectors(');
+  assertIncludes(dbCtxContent, 'SearchHybridAsync');
 });
 
 testIf(hasAn5Client, 'an5Client/golang files exist with models and generic client', () => {
@@ -335,7 +339,10 @@ testIf(hasAn5Client, 'an5Client/golang files exist with models and generic clien
   assertIncludes(clientContent, 'type TableClient[T any] struct');
   assertIncludes(clientContent, 'func (c *TableClient[T]) FindMany(');
   assertIncludes(clientContent, 'func (c *TableClient[T]) CreateMany(');
+  assertIncludes(clientContent, 'func (c *TableClient[T]) IndexVectors(');
   assertIncludes(clientContent, 'func (c *TableClient[T]) VectorSearch(');
+  assertIncludes(clientContent, 'type VectorStoreProvider interface');
+  assertIncludes(clientContent, 'type NBaseVectorClient struct');
   assertIncludes(clientContent, 'direction := strings.ToUpper(fv.Elem().String())');
   assert.ok(!clientContent.includes('fv.Pointer()'), 'Go client must not convert reflect pointer to SortOrder');
   assert.ok(!clientContent.includes('type UserWhereInput'), 'Per-model types must live in <Model>.go, not client.go');

@@ -1375,6 +1375,22 @@ view ActiveDocument {
   assertIncludes(swiftDb, 'HttpVectorStoreClient.isVectorConnectionString(connectionString)');
   assertIncludes(swiftDb, 'public func withVectorStore(');
   assertIncludes(swiftDb, 'public func vectorHealth()');
+
+  const goDir = path.join(tmpRoot, 'vec-go');
+  new GolangGenerator(goDir).generate(models);
+  const goClient = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(goClient, 'func NewAn5DbContextVector(');
+  assertIncludes(goClient, 'func (c *TableClient[T]) IndexVectors(');
+  assertIncludes(goClient, 'type NBaseVectorClient struct');
+  assertIncludes(goClient, 'SearchHybrid(');
+
+  const dotnetDir = path.join(tmpRoot, 'vec-dotnet');
+  new DotnetGenerator(dotnetDir).generate(models);
+  const dotnetCtx = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
+  assertIncludes(dotnetCtx, 'public sealed class NBaseVectorClient');
+  assertIncludes(dotnetCtx, 'public int IndexVectors(');
+  assertIncludes(dotnetCtx, 'public List<T> VectorSearch(VectorSearchArgs args)');
+  assertIncludes(dotnetCtx, 'SearchHybridAsync(');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

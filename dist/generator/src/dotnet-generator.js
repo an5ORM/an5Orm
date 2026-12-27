@@ -419,9 +419,17 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using An5Orm.Entities;
 
 namespace An5Orm
@@ -466,6 +474,12 @@ namespace An5Orm
                 }
             }
             return false;
+        }
+
+        public static bool IsVectorConnectionString(string connectionString)
+        {
+            var cs = (connectionString ?? "").Trim().ToLowerInvariant();
+            return cs.StartsWith("nbase:") || cs.StartsWith("nbase+http:") || cs.StartsWith("nbase+https:");
         }
 
         public static An5Dialect Detect(string connectionString)
@@ -806,6 +820,8 @@ namespace An5Orm
 
         public static DbConnection Open(string connectionString, An5Dialect dialect)
         {
+            if (IsVectorConnectionString(connectionString))
+                throw new InvalidOperationException("Relational operation requires a SQL database; this An5DbContext is configured in vector-only mode.");
             DbConnection conn = dialect switch
             {
                 An5Dialect.Postgres => new Npgsql.NpgsqlConnection(NormalizePostgres(connectionString)),
@@ -2461,10 +2477,429 @@ ${(() => {
         }
     }
 
+    public class VectorRecord
+    {
+        public string Id { get; set; }
+        public List<double> Vector { get; set; }
+        public string Text { get; set; }
+        public Dictionary<string, object> Metadata { get; set; }
+    }
+
+    public class VectorSearchHit
+    {
+        public string Id { get; set; }
+        public double Distance { get; set; }
+        public Dictionary<string, object> Metadata { get; set; }
+        public List<double> Vector { get; set; }
+    }
+
+    public class VectorSearchRequest
+    {
+        public List<double> Vector { get; set; }
+        public string Text { get; set; }
+        public int K { get; set; } = 10;
+        public string DistanceMetric { get; set; } = "cosine";
+        public Dictionary<string, object> Filter { get; set; }
+        public string Collection { get; set; }
+        public string Namespace { get; set; }
+        public bool? IncludeMetadata { get; set; } = true;
+        public bool IncludeVectors { get; set; }
+        public bool IncludeText { get; set; }
+        public double? Alpha { get; set; }
+        public int? RrfK { get; set; }
+        public bool? Rerank { get; set; }
+        public string RerankingMethod { get; set; }
+    }
+
+    public class VectorSearchArgs
+    {
+        public List<double> Vector { get; set; }
+        public string Text { get; set; }
+        public int Take { get; set; } = 10;
+        public object Where { get; set; }
+        public Dictionary<string, object> Parameters { get; set; }
+        public string VectorField { get; set; } = "Embedding";
+        public string DistanceMetric { get; set; } = "cosine";
+        public string Collection { get; set; }
+        public string Namespace { get; set; }
+        public double? Alpha { get; set; }
+        public int? RrfK { get; set; }
+        public bool? Rerank { get; set; }
+        public bool IncludeText { get; set; }
+        public string RerankingMethod { get; set; }
+    }
+
+    public class IndexVectorsArgs
+    {
+        public string VectorField { get; set; } = "Embedding";
+        public string TextField { get; set; }
+        public object Where { get; set; }
+        public int? Take { get; set; }
+        public int BatchSize { get; set; } = 100;
+        public string Collection { get; set; }
+        public string Namespace { get; set; }
+    }
+
+    public interface IVectorStoreProvider
+    {
+        string Provider { get; }
+        string Endpoint { get; }
+        string IdField { get; }
+        string ModelField { get; }
+        Task<Dictionary<string, object>> HealthAsync(CancellationToken ct = default);
+        Task<int> UpsertAsync(List<VectorRecord> records, string collection = null, string namespaceName = null, CancellationToken ct = default);
+        Task<List<VectorSearchHit>> SearchAsync(VectorSearchRequest request, CancellationToken ct = default);
+    }
+
+    public interface IHybridVectorStoreProvider : IVectorStoreProvider
+    {
+        Task<List<VectorSearchHit>> SearchTextAsync(string query, VectorSearchRequest request, CancellationToken ct = default);
+        Task<List<VectorSearchHit>> SearchHybridAsync(List<double> vector, string text, VectorSearchRequest request, CancellationToken ct = default);
+    }
+
+    internal static class NBaseIds
+    {
+        private const ulong OffsetBasis = 0xCBF29CE484222325UL;
+        private const ulong Prime = 0x100000001B3UL;
+        private const ulong Int63Max = 0x7FFFFFFFFFFFFFFFUL;
+
+        public static string Hash(string value)
+        {
+            ulong h = OffsetBasis;
+            foreach (byte b in Encoding.UTF8.GetBytes(value ?? ""))
+            {
+                h ^= b;
+                h *= Prime;
+            }
+            return (h & Int63Max).ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static string ToId(string id) =>
+            ulong.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+                ? n.ToString(CultureInfo.InvariantCulture)
+                : Hash(id);
+
+        public static object UnwrapJson(object value)
+        {
+            if (!(value is JsonElement el)) return value;
+            return el.ValueKind switch
+            {
+                JsonValueKind.String => el.GetString(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Null => null,
+                JsonValueKind.Undefined => null,
+                JsonValueKind.Number => el.TryGetInt64(out var l) ? (object)l : el.GetDouble(),
+                _ => el.GetRawText(),
+            };
+        }
+
+        public static string Resolve(string wireId, Dictionary<string, object> metadata, string idField = "an5Id", string modelField = "an5Model")
+        {
+            var raw = "";
+            var model = "";
+            if (metadata != null)
+            {
+                if (metadata.TryGetValue(idField, out var idObj) && idObj != null) raw = Convert.ToString(UnwrapJson(idObj), CultureInfo.InvariantCulture) ?? "";
+                if (metadata.TryGetValue(modelField, out var modObj) && modObj != null) model = Convert.ToString(UnwrapJson(modObj), CultureInfo.InvariantCulture) ?? "";
+            }
+            if (raw.Length > 0) return model.Length > 0 ? model + ":" + raw : raw;
+            if (ulong.TryParse(wireId, NumberStyles.None, CultureInfo.InvariantCulture, out _)) return "";
+            var colon = wireId.IndexOf(':');
+            return colon >= 0 ? wireId.Substring(colon + 1) : wireId;
+        }
+    }
+
+    public sealed class NBaseVectorClient : IHybridVectorStoreProvider
+    {
+        private readonly HttpClient _http;
+        private readonly string _token;
+        private readonly string _method;
+        private readonly string _collection;
+
+        public string Provider => "nbase";
+        public string Endpoint { get; }
+        public string IdField { get; }
+        public string ModelField { get; }
+
+        public NBaseVectorClient(
+            string endpoint,
+            string token = null,
+            string collection = null,
+            string method = null,
+            string idField = "an5Id",
+            string modelField = "an5Model",
+            int timeoutMs = 30000,
+            HttpClient httpClient = null)
+        {
+            Endpoint = (endpoint ?? "http://localhost:1307").TrimEnd('/');
+            _token = token;
+            _collection = string.IsNullOrWhiteSpace(collection) ? null : collection.Trim();
+            _method = string.IsNullOrWhiteSpace(method) ? null : method.Trim();
+            IdField = string.IsNullOrWhiteSpace(idField) ? "an5Id" : idField.Trim();
+            ModelField = string.IsNullOrWhiteSpace(modelField) ? "an5Model" : modelField.Trim();
+            _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMilliseconds(timeoutMs > 0 ? timeoutMs : 30000) };
+        }
+
+        public static NBaseVectorClient FromConnectionString(string connStr, HttpClient httpClient = null)
+        {
+            var raw = (connStr ?? "").Trim();
+            var lower = raw.ToLowerInvariant();
+            string defaultScheme = "http";
+            string rest;
+            if (lower.StartsWith("nbase+https:", StringComparison.Ordinal))
+            {
+                defaultScheme = "https";
+                rest = raw.Substring("nbase+https:".Length);
+            }
+            else if (lower.StartsWith("nbase+http:", StringComparison.Ordinal))
+            {
+                rest = raw.Substring("nbase+http:".Length);
+            }
+            else if (lower.StartsWith("nbase:", StringComparison.Ordinal))
+            {
+                rest = raw.Substring("nbase:".Length);
+            }
+            else
+            {
+                throw new ArgumentException($"Unsupported vector connection string: {connStr}");
+            }
+
+            if (rest.StartsWith("//", StringComparison.Ordinal)) rest = rest.Substring(2);
+            var qIdx = rest.IndexOf('?');
+            var pathPart = qIdx >= 0 ? rest.Substring(0, qIdx) : rest;
+            var queryPart = qIdx >= 0 ? rest.Substring(qIdx + 1) : "";
+
+            var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(queryPart))
+            {
+                foreach (var pair in queryPart.Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    var k = eq >= 0 ? pair.Substring(0, eq) : pair;
+                    var v = eq >= 0 ? pair.Substring(eq + 1) : "";
+                    k = Uri.UnescapeDataString(k.Replace('+', ' ')).Trim();
+                    v = Uri.UnescapeDataString(v.Replace('+', ' ')).Trim();
+                    if (!string.IsNullOrEmpty(k) && !string.IsNullOrEmpty(v)) query[k] = v;
+                }
+            }
+
+            if (query.TryGetValue("ssl", out var ssl) && string.Equals(ssl, "true", StringComparison.OrdinalIgnoreCase)
+                || query.TryGetValue("tls", out var tls) && string.Equals(tls, "true", StringComparison.OrdinalIgnoreCase)
+                || query.TryGetValue("scheme", out var sch) && string.Equals(sch, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                defaultScheme = "https";
+            }
+
+            var trimmed = pathPart.Trim().TrimEnd('/');
+            string tailCol = null;
+            if (trimmed.Length > 0 && !trimmed.Contains("://", StringComparison.Ordinal))
+            {
+                var slash = trimmed.IndexOf('/');
+                if (slash >= 0)
+                {
+                    tailCol = Uri.UnescapeDataString(trimmed.Substring(slash + 1));
+                    trimmed = trimmed.Substring(0, slash);
+                }
+            }
+
+            string endpoint = trimmed.Length == 0
+                ? $"{defaultScheme}://localhost:1307"
+                : (trimmed.Contains("://", StringComparison.Ordinal) ? trimmed : $"{defaultScheme}://{trimmed}");
+
+            int timeoutMs = 30000;
+            if (query.TryGetValue("timeoutMs", out var msStr) && int.TryParse(msStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMs) && parsedMs > 0)
+                timeoutMs = parsedMs;
+
+            string token = query.TryGetValue("token", out var tok) ? tok : (query.TryGetValue("apiKey", out var ak) ? ak : null);
+            string collection = query.TryGetValue("collection", out var colVal) ? colVal : (query.TryGetValue("namespace", out var nsVal) ? nsVal : tailCol);
+            string method = query.TryGetValue("method", out var mVal) ? mVal : null;
+            string idField = query.TryGetValue("idField", out var idF) ? idF : "an5Id";
+            string modelField = query.TryGetValue("modelField", out var modF) ? modF : "an5Model";
+
+            return new NBaseVectorClient(endpoint, token, collection, method, idField, modelField, timeoutMs, httpClient);
+        }
+
+        private string ScopedPath(string path, string collectionOverride = null)
+        {
+            var col = (collectionOverride ?? _collection)?.Trim();
+            if (string.IsNullOrEmpty(col) || string.Equals(col, "default", StringComparison.OrdinalIgnoreCase))
+                return path;
+            if (col.Length > 64)
+                throw new ArgumentException("NBase collection name must match [A-Za-z0-9_-]{1,64}.");
+            foreach (var ch in col)
+            {
+                var ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                if (!ok) throw new ArgumentException("NBase collection name must match [A-Za-z0-9_-]{1,64}.");
+            }
+            if (path.StartsWith("/api/", StringComparison.Ordinal) && !path.StartsWith("/api/collections", StringComparison.Ordinal))
+                return $"/api/collections/{Uri.EscapeDataString(col)}{path.Substring(4)}";
+            return path;
+        }
+
+        private async Task<JsonDocument> SendJsonAsync(HttpMethod method, string path, object body, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(method, Endpoint + path);
+            if (!string.IsNullOrEmpty(_token))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            if (body != null)
+            {
+                var json = JsonSerializer.Serialize(body);
+                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            }
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"nbase: HTTP {(int)resp.StatusCode} on {path}: {text}", null, resp.StatusCode);
+            if (string.IsNullOrWhiteSpace(text))
+                return JsonDocument.Parse("{}");
+            return JsonDocument.Parse(text);
+        }
+
+        public async Task<Dictionary<string, object>> HealthAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                using var doc = await SendJsonAsync(HttpMethod.Get, "/health", null, ct).ConfigureAwait(false);
+                var result = new Dictionary<string, object> { ["provider"] = "nbase", ["endpoint"] = Endpoint };
+                bool ok = true;
+                if (doc.RootElement.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String)
+                {
+                    var s = st.GetString();
+                    result["status"] = s;
+                    ok = string.Equals(s, "ok", StringComparison.OrdinalIgnoreCase);
+                }
+                result["ok"] = ok;
+                return result;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                return new Dictionary<string, object> { ["ok"] = false, ["provider"] = "nbase", ["status"] = "error", ["error"] = ex.Message };
+            }
+        }
+
+        public async Task<int> UpsertAsync(List<VectorRecord> records, string collection = null, string namespaceName = null, CancellationToken ct = default)
+        {
+            if (records == null || records.Count == 0) return 0;
+            var col = !string.IsNullOrWhiteSpace(collection) ? collection : namespaceName;
+            var payload = records.Select(v =>
+            {
+                var entry = new Dictionary<string, object>
+                {
+                    ["id"] = NBaseIds.ToId(v.Id),
+                    ["vector"] = v.Vector,
+                };
+                if (v.Metadata != null) entry["metadata"] = v.Metadata;
+                if (!string.IsNullOrEmpty(v.Text)) entry["text"] = v.Text;
+                return entry;
+            }).ToList();
+
+            using var doc = await SendJsonAsync(HttpMethod.Post, ScopedPath("/api/vectors", col), new { vectors = payload }, ct).ConfigureAwait(false);
+            if (doc.RootElement.TryGetProperty("added", out var added) && added.TryGetInt32(out var n)) return n;
+            if (doc.RootElement.TryGetProperty("count", out var cnt) && cnt.TryGetInt32(out var c)) return c;
+            return records.Count;
+        }
+
+        private Dictionary<string, object> BuildSearchBody(VectorSearchRequest request)
+        {
+            var body = new Dictionary<string, object>
+            {
+                ["k"] = request.K > 0 ? request.K : 10,
+                ["metric"] = string.IsNullOrWhiteSpace(request.DistanceMetric) ? "cosine" : request.DistanceMetric,
+                ["includeMetadata"] = request.IncludeMetadata ?? true,
+                ["includeVectors"] = request.IncludeVectors,
+            };
+            if (!string.IsNullOrEmpty(_method))
+                body["mode"] = _method == "clustered" ? "auto" : _method;
+            if (request.Filter != null) body["filters"] = request.Filter;
+            if (request.IncludeText) body["includeText"] = true;
+            if (request.Alpha.HasValue) body["alpha"] = request.Alpha.Value;
+            if (request.RrfK.HasValue) body["rrfK"] = request.RrfK.Value;
+            if (request.Rerank.HasValue) body["rerank"] = request.Rerank.Value;
+            if (!string.IsNullOrEmpty(request.RerankingMethod)) body["rerankingMethod"] = request.RerankingMethod;
+            return body;
+        }
+
+        private List<VectorSearchHit> ParseHits(JsonDocument doc)
+        {
+            var hits = new List<VectorSearchHit>();
+            if (!doc.RootElement.TryGetProperty("results", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return hits;
+            foreach (var el in arr.EnumerateArray())
+            {
+                var wireId = el.TryGetProperty("id", out var idEl)
+                    ? (idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : idEl.GetRawText())
+                    : "";
+                Dictionary<string, object> meta = null;
+                if (el.TryGetProperty("metadata", out var metaEl) && metaEl.ValueKind == JsonValueKind.Object)
+                {
+                    meta = new Dictionary<string, object>();
+                    foreach (var p in metaEl.EnumerateObject()) meta[p.Name] = p.Value.Clone();
+                }
+                List<double> vec = null;
+                if (el.TryGetProperty("vector", out var vecEl) && vecEl.ValueKind == JsonValueKind.Array)
+                {
+                    vec = new List<double>();
+                    foreach (var item in vecEl.EnumerateArray())
+                        if (item.TryGetDouble(out var dv)) vec.Add(dv);
+                }
+                var resolved = NBaseIds.Resolve(wireId ?? "", meta, IdField, ModelField);
+                var dist = el.TryGetProperty("distance", out var dEl) && dEl.TryGetDouble(out var dVal) ? dVal : 0.0;
+                hits.Add(new VectorSearchHit
+                {
+                    Id = resolved.Length > 0 ? resolved : (wireId ?? ""),
+                    Distance = dist,
+                    Metadata = meta,
+                    Vector = vec,
+                });
+            }
+            return hits;
+        }
+
+        public async Task<List<VectorSearchHit>> SearchAsync(VectorSearchRequest request, CancellationToken ct = default)
+        {
+            request ??= new VectorSearchRequest();
+            if ((request.Vector == null || request.Vector.Count == 0) && !string.IsNullOrWhiteSpace(request.Text))
+                return await SearchTextAsync(request.Text, request, ct).ConfigureAwait(false);
+            if (request.Vector != null && request.Vector.Count > 0 && !string.IsNullOrWhiteSpace(request.Text))
+                return await SearchHybridAsync(request.Vector, request.Text, request, ct).ConfigureAwait(false);
+
+            var col = !string.IsNullOrWhiteSpace(request.Collection) ? request.Collection : request.Namespace;
+            var body = BuildSearchBody(request);
+            body["query"] = request.Vector ?? new List<double>();
+            using var doc = await SendJsonAsync(HttpMethod.Post, ScopedPath("/api/search", col), body, ct).ConfigureAwait(false);
+            return ParseHits(doc);
+        }
+
+        public async Task<List<VectorSearchHit>> SearchTextAsync(string query, VectorSearchRequest request, CancellationToken ct = default)
+        {
+            request ??= new VectorSearchRequest();
+            var col = !string.IsNullOrWhiteSpace(request.Collection) ? request.Collection : request.Namespace;
+            var body = BuildSearchBody(request);
+            body["query"] = query ?? "";
+            using var doc = await SendJsonAsync(HttpMethod.Post, ScopedPath("/api/search/text", col), body, ct).ConfigureAwait(false);
+            return ParseHits(doc);
+        }
+
+        public async Task<List<VectorSearchHit>> SearchHybridAsync(List<double> vector, string text, VectorSearchRequest request, CancellationToken ct = default)
+        {
+            request ??= new VectorSearchRequest();
+            var col = !string.IsNullOrWhiteSpace(request.Collection) ? request.Collection : request.Namespace;
+            var body = BuildSearchBody(request);
+            body["vector"] = vector ?? new List<double>();
+            body["text"] = text ?? "";
+            using var doc = await SendJsonAsync(HttpMethod.Post, ScopedPath("/api/search/hybrid", col), body, ct).ConfigureAwait(false);
+            return ParseHits(doc);
+        }
+    }
+
     public class An5DbContext
     {
         public string ConnectionString { get; }
         public An5Dialect Dialect { get; }
+        public IVectorStoreProvider VectorStore { get; private set; }
+        public bool VectorStoreOnly { get; }
+        public bool HasRelationalEngine => !VectorStoreOnly;
 
         [ThreadStatic]
         private static DbConnection _txConn;
@@ -2474,11 +2909,78 @@ ${(() => {
         public An5DbContext(string connectionString = null)
         {
             ConnectionString = connectionString ?? An5Config.ConnectionString;
-            Dialect = An5Provider.Detect(ConnectionString);
+            if (An5Provider.IsVectorConnectionString(ConnectionString))
+            {
+                VectorStore = NBaseVectorClient.FromConnectionString(ConnectionString);
+                VectorStoreOnly = true;
+                Dialect = An5Dialect.Mssql;
+            }
+            else
+            {
+                Dialect = An5Provider.Detect(ConnectionString);
+                VectorStoreOnly = false;
+            }
         }
+
+        public An5DbContext(string connectionString, IVectorStoreProvider vectorStore)
+        {
+            ConnectionString = connectionString ?? "";
+            VectorStore = vectorStore;
+            if (An5Provider.IsVectorConnectionString(ConnectionString) || string.IsNullOrWhiteSpace(ConnectionString))
+            {
+                VectorStoreOnly = true;
+                Dialect = An5Dialect.Mssql;
+            }
+            else
+            {
+                Dialect = An5Provider.Detect(ConnectionString);
+                VectorStoreOnly = false;
+            }
+        }
+
+        public An5DbContext(IVectorStoreProvider vectorStore)
+            : this("", vectorStore)
+        {
+        }
+
+        public An5DbContext(string connectionString, HttpClient httpClient)
+        {
+            ConnectionString = connectionString ?? "";
+            if (An5Provider.IsVectorConnectionString(ConnectionString))
+            {
+                VectorStore = NBaseVectorClient.FromConnectionString(ConnectionString, httpClient);
+                VectorStoreOnly = true;
+                Dialect = An5Dialect.Mssql;
+            }
+            else
+            {
+                Dialect = An5Provider.Detect(ConnectionString);
+                VectorStoreOnly = false;
+            }
+        }
+
+        public void SetVectorStore(IVectorStoreProvider store) => VectorStore = store;
+
+        public An5DbContext WithVectorStore(IVectorStoreProvider store)
+        {
+            VectorStore = store;
+            return this;
+        }
+
+        public Task<Dictionary<string, object>> VectorHealthAsync(CancellationToken ct = default)
+        {
+            if (VectorStore == null)
+                throw new InvalidOperationException("No vector store configured on this client.");
+            return VectorStore.HealthAsync(ct);
+        }
+
+        public Dictionary<string, object> VectorHealth()
+            => VectorHealthAsync().GetAwaiter().GetResult();
 
         public An5Transaction BeginTransaction()
         {
+            if (VectorStoreOnly)
+                throw new InvalidOperationException("Transactions require a SQL database; this An5DbContext is configured in vector-only mode.");
             var conn = An5Provider.Open(ConnectionString, Dialect);
             var tx = conn.BeginTransaction();
             _txConn = conn;
@@ -2507,7 +3009,7 @@ ${(() => {
         for (const model of models) {
             const name = this.capitalize(model.name);
             const client = model.isView ? 'ViewClient' : 'TableClient';
-            content += `        public ${client}<${model.name}> ${name}s => new ${client}<${model.name}>(ConnectionString, "${(0, types_1.dottedTableName)(model)}");\n`;
+            content += `        public ${client}<${model.name}> ${name}s => new ${client}<${model.name}>(ConnectionString, "${(0, types_1.dottedTableName)(model)}", this);\n`;
             content += `        public ${client}<${model.name}> ${name} => ${name}s;\n`;
         }
         content += `    }
@@ -2569,18 +3071,52 @@ ${(() => {
 
     public class TableClient<T> : IAn5RelationTableClient where T : new()
     {
+        private readonly An5DbContext _context;
+        private IVectorStoreProvider _localVectorStore;
         public string ConnectionString { get; }
         public string TableName { get; }
         public string ModelName => typeof(T).Name;
         public An5Dialect Dialect { get; }
+        public IVectorStoreProvider VectorStore => _localVectorStore ?? _context?.VectorStore;
+        public bool VectorStoreOnly => _context?.VectorStoreOnly ?? An5Provider.IsVectorConnectionString(ConnectionString);
 
         public TableClient(string connectionString, string tableName)
+            : this(connectionString, tableName, null)
         {
-            ConnectionString = connectionString;
-            Dialect = An5Provider.Detect(connectionString);
-            // SQLite has no schemas, so the generated dbo. prefix would be part
-            // of the table name and match nothing.
-            TableName = An5Provider.TableName(tableName, Dialect);
+        }
+
+        public TableClient(string connectionString, string tableName, An5DbContext context)
+        {
+            _context = context;
+            ConnectionString = connectionString ?? "";
+            if (An5Provider.IsVectorConnectionString(ConnectionString))
+            {
+                if (_context == null)
+                    _localVectorStore = NBaseVectorClient.FromConnectionString(ConnectionString);
+                Dialect = An5Dialect.Mssql;
+                TableName = An5Provider.TableName(tableName, Dialect);
+            }
+            else
+            {
+                Dialect = An5Provider.Detect(ConnectionString);
+                // SQLite has no schemas, so the generated dbo. prefix would be part
+                // of the table name and match nothing.
+                TableName = An5Provider.TableName(tableName, Dialect);
+            }
+        }
+
+        public void SetVectorStore(IVectorStoreProvider store) => _localVectorStore = store;
+
+        public TableClient<T> WithVectorStore(IVectorStoreProvider store)
+        {
+            _localVectorStore = store;
+            return this;
+        }
+
+        private void RequireRelationalEngine()
+        {
+            if (VectorStoreOnly || string.IsNullOrWhiteSpace(ConnectionString))
+                throw new InvalidOperationException("Relational operation requires a SQL database; this client is configured in vector-only mode.");
         }
 
         private DbCommand CreateCommand(DbConnection conn, string query)
@@ -3672,8 +4208,360 @@ ${(() => {
             return Create(entity);
         }
 
-        public List<T> VectorSearch(List<double> vector, int take = 10, string whereClause = null, Dictionary<string, object> parameters = null, string vectorField = "Embedding", string distanceMetric = "cosine")
+        public async Task<int> IndexVectorsAsync(IndexVectorsArgs args = null, CancellationToken ct = default)
         {
+            var store = VectorStore ?? throw new InvalidOperationException("No vector store configured on this client.");
+            RequireRelationalEngine();
+            args ??= new IndexVectorsArgs();
+            var vectorField = string.IsNullOrWhiteSpace(args.VectorField) ? "Embedding" : args.VectorField.Trim();
+            var batchSize = args.BatchSize > 0 ? args.BatchSize : 100;
+            var textField = string.IsNullOrWhiteSpace(args.TextField) ? null : args.TextField.Trim();
+
+            List<T> rows;
+            if (args.Where is IAn5WhereInput || args.Where is IAn5QueryArgs || args.Where is IDictionary<string, object>)
+            {
+                var qDict = new Dictionary<string, object>();
+                if (args.Where != null) qDict["Where"] = args.Where;
+                if (args.Take.HasValue) qDict["Take"] = args.Take.Value;
+                rows = FindMany((object)qDict);
+            }
+            else
+            {
+                rows = FindMany((string)null, null);
+                if (args.Take.HasValue && args.Take.Value < rows.Count)
+                    rows = rows.GetRange(0, Math.Max(0, args.Take.Value));
+            }
+
+            var pkInfo = ResolvePrimaryKeyInfo(null);
+            var idField = string.IsNullOrWhiteSpace(store.IdField) ? "an5Id" : store.IdField;
+            var modelField = string.IsNullOrWhiteSpace(store.ModelField) ? "an5Model" : store.ModelField;
+            var vecProp = FindEntityProp(typeof(T), vectorField);
+            var textProp = textField != null ? FindEntityProp(typeof(T), textField) : null;
+
+            int indexed = 0;
+            for (int i = 0; i < rows.Count; i += batchSize)
+            {
+                var batch = new List<VectorRecord>();
+                int limit = Math.Min(batchSize, rows.Count - i);
+                for (int j = 0; j < limit; j++)
+                {
+                    var row = rows[i + j];
+                    if (vecProp == null) continue;
+                    var vec = ExtractDoubleVector(vecProp.GetValue(row));
+                    if (vec == null || vec.Count == 0) continue;
+                    var rawId = pkInfo.Prop != null ? pkInfo.Prop.GetValue(row) : null;
+                    if (rawId == null) continue;
+                    var rid = Convert.ToString(rawId, CultureInfo.InvariantCulture);
+                    if (string.IsNullOrEmpty(rid)) continue;
+
+                    string textVal = null;
+                    if (textProp != null)
+                    {
+                        var rawText = textProp.GetValue(row);
+                        if (rawText != null) textVal = Convert.ToString(rawText, CultureInfo.InvariantCulture);
+                    }
+
+                    batch.Add(new VectorRecord
+                    {
+                        Id = $"{ModelName}:{rid}",
+                        Vector = vec,
+                        Text = string.IsNullOrEmpty(textVal) ? null : textVal,
+                        Metadata = new Dictionary<string, object>
+                        {
+                            [idField] = rid,
+                            [modelField] = ModelName,
+                        },
+                    });
+                }
+                if (batch.Count > 0)
+                {
+                    indexed += await store.UpsertAsync(batch, args.Collection, args.Namespace, ct).ConfigureAwait(false);
+                }
+            }
+            return indexed;
+        }
+
+        public int IndexVectors(IndexVectorsArgs args = null)
+            => IndexVectorsAsync(args).GetAwaiter().GetResult();
+
+        public int IndexVectors(
+            string vectorField,
+            string textField = null,
+            object where = null,
+            int? take = null,
+            int batchSize = 100,
+            string collection = null,
+            string namespaceName = null)
+            => IndexVectors(new IndexVectorsArgs
+            {
+                VectorField = vectorField,
+                TextField = textField,
+                Where = where,
+                Take = take,
+                BatchSize = batchSize,
+                Collection = collection,
+                Namespace = namespaceName,
+            });
+
+        private static List<double> ExtractDoubleVector(object rawVal)
+        {
+            if (rawVal == null) return null;
+            if (rawVal is List<double> dblList) return dblList;
+            if (rawVal is double[] dblArr) return new List<double>(dblArr);
+            var decoded = DecodeVectorColumn(rawVal);
+            if (decoded != null)
+            {
+                var list = new List<double>(decoded.Length);
+                for (int i = 0; i < decoded.Length; i++) list.Add(decoded[i]);
+                return list;
+            }
+            if (rawVal is string jsonStr) return ParseDoubleArray(jsonStr);
+            return null;
+        }
+
+        private static Task<List<VectorSearchHit>> RunStoreSearchAsync(
+            IVectorStoreProvider store,
+            VectorSearchRequest req,
+            CancellationToken ct = default)
+        {
+            if (store is IHybridVectorStoreProvider hybrid && !string.IsNullOrWhiteSpace(req.Text))
+            {
+                if (req.Vector == null || req.Vector.Count == 0)
+                    return hybrid.SearchTextAsync(req.Text, req, ct);
+                return hybrid.SearchHybridAsync(req.Vector, req.Text, req, ct);
+            }
+            return store.SearchAsync(req, ct);
+        }
+
+        private List<T> MaterializeVectorHits(IVectorStoreProvider store, List<VectorSearchHit> hits, int take, string vectorField)
+        {
+            var results = new List<T>();
+            if (hits == null || hits.Count == 0) return results;
+            var pkInfo = ResolvePrimaryKeyInfo(null);
+            var idField = string.IsNullOrWhiteSpace(store?.IdField) ? "an5Id" : store.IdField;
+            var modelField = string.IsNullOrWhiteSpace(store?.ModelField) ? "an5Model" : store.ModelField;
+            var distanceProp = typeof(T).GetProperty("Distance", BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            var vecProp = !string.IsNullOrWhiteSpace(vectorField) ? FindEntityProp(typeof(T), vectorField) : null;
+
+            foreach (var hit in hits)
+            {
+                var item = new T();
+                string rid = null;
+                if (hit.Metadata != null)
+                {
+                    foreach (var kv in hit.Metadata)
+                    {
+                        if (string.Equals(kv.Key, modelField, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(kv.Key, "an5Model", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (string.Equals(kv.Key, idField, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(kv.Key, "an5Id", StringComparison.OrdinalIgnoreCase))
+                        {
+                            rid = Convert.ToString(NBaseIds.UnwrapJson(kv.Value), CultureInfo.InvariantCulture);
+                            continue;
+                        }
+                        var prop = FindEntityProp(typeof(T), kv.Key);
+                        if (prop != null)
+                        {
+                            var unwrapped = NBaseIds.UnwrapJson(kv.Value);
+                            if (unwrapped != null) SetValue(prop, item, unwrapped);
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(rid) && !string.IsNullOrEmpty(hit.Id))
+                {
+                    var colon = hit.Id.IndexOf(':');
+                    rid = colon >= 0 ? hit.Id.Substring(colon + 1) : hit.Id;
+                }
+                if (!string.IsNullOrEmpty(rid) && pkInfo.Prop != null)
+                {
+                    var current = pkInfo.Prop.GetValue(item);
+                    if (current == null || (current is string s && s.Length == 0) || IsUnsetNonStringId(current))
+                        SetValue(pkInfo.Prop, item, rid);
+                }
+                if (vecProp != null && hit.Vector != null && hit.Vector.Count > 0)
+                {
+                    if (vecProp.PropertyType == typeof(float[]))
+                        vecProp.SetValue(item, hit.Vector.Select(v => (float)v).ToArray());
+                    else if (vecProp.PropertyType == typeof(double[]))
+                        vecProp.SetValue(item, hit.Vector.ToArray());
+                    else if (vecProp.PropertyType == typeof(List<double>))
+                        vecProp.SetValue(item, new List<double>(hit.Vector));
+                }
+                if (distanceProp != null && distanceProp.PropertyType == typeof(double))
+                    distanceProp.SetValue(item, hit.Distance);
+                results.Add(item);
+                if (take > 0 && results.Count >= take) break;
+            }
+            return results;
+        }
+
+        private List<T> HydrateVectorHitsFromDb(IVectorStoreProvider store, List<VectorSearchHit> hits, int take)
+        {
+            var ids = new List<string>();
+            var distances = new Dictionary<string, double>(StringComparer.Ordinal);
+            var idField = string.IsNullOrWhiteSpace(store?.IdField) ? "an5Id" : store.IdField;
+
+            foreach (var hit in hits)
+            {
+                string rid = null;
+                if (hit.Metadata != null)
+                {
+                    foreach (var kv in hit.Metadata)
+                    {
+                        if (string.Equals(kv.Key, idField, StringComparison.OrdinalIgnoreCase) && kv.Value != null)
+                        {
+                            rid = Convert.ToString(NBaseIds.UnwrapJson(kv.Value), CultureInfo.InvariantCulture);
+                            break;
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(rid) && !string.IsNullOrEmpty(hit.Id))
+                {
+                    var colon = hit.Id.IndexOf(':');
+                    rid = colon >= 0 ? hit.Id.Substring(colon + 1) : hit.Id;
+                }
+                if (!string.IsNullOrEmpty(rid) && !distances.ContainsKey(rid))
+                {
+                    ids.Add(rid);
+                    distances[rid] = hit.Distance;
+                }
+            }
+            if (ids.Count == 0) return new List<T>();
+
+            var pkInfo = ResolvePrimaryKeyInfo(null);
+            var phs = new List<string>(ids.Count);
+            var parameters = new Dictionary<string, object>();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                var pKey = $"p_{i}";
+                phs.Add($"@{pKey}");
+                if (!pkInfo.IsString && long.TryParse(ids[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out var numVal))
+                    parameters[pKey] = numVal;
+                else
+                    parameters[pKey] = ids[i];
+            }
+            var sql = $"SELECT * FROM {An5Provider.QuoteTable(TableName, Dialect)} WHERE {An5Provider.Quote(pkInfo.ColumnName, Dialect)} IN ({string.Join(", ", phs)})";
+            var rows = QueryRaw(sql, parameters);
+            var byKey = new Dictionary<string, T>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                var rawPk = pkInfo.Prop != null ? pkInfo.Prop.GetValue(row) : null;
+                if (rawPk != null)
+                {
+                    var key = Convert.ToString(rawPk, CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(key)) byKey[key] = row;
+                }
+            }
+
+            var distanceProp = typeof(T).GetProperty("Distance", BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            var output = new List<T>(ids.Count);
+            foreach (var rid in ids)
+            {
+                if (!byKey.TryGetValue(rid, out var row)) continue;
+                if (distanceProp != null && distanceProp.PropertyType == typeof(double))
+                    distanceProp.SetValue(row, distances[rid]);
+                output.Add(row);
+                if (take > 0 && output.Count >= take) break;
+            }
+            return output;
+        }
+
+        public List<T> VectorSearch(VectorSearchArgs args)
+        {
+            args ??= new VectorSearchArgs();
+            string whereClause = null;
+            Dictionary<string, object> parameters = args.Parameters;
+            if (args.Where is string ws)
+            {
+                whereClause = ws;
+            }
+            else if (args.Where != null)
+            {
+                parameters = new Dictionary<string, object>();
+                int pIdx = 0;
+                whereClause = An5WhereBuilder.BuildWhere(args.Where, ModelName, Dialect, parameters, ref pIdx);
+            }
+            return VectorSearch(
+                args.Vector,
+                args.Take > 0 ? args.Take : 10,
+                whereClause,
+                parameters,
+                string.IsNullOrWhiteSpace(args.VectorField) ? "Embedding" : args.VectorField,
+                string.IsNullOrWhiteSpace(args.DistanceMetric) ? "cosine" : args.DistanceMetric,
+                args.Collection,
+                args.Namespace,
+                args.Text,
+                args.Alpha,
+                args.RrfK,
+                args.Rerank,
+                args.IncludeText);
+        }
+
+        public List<T> VectorSearch(
+            List<double> vector,
+            int take = 10,
+            string whereClause = null,
+            Dictionary<string, object> parameters = null,
+            string vectorField = "Embedding",
+            string distanceMetric = "cosine",
+            string collection = null,
+            string namespaceName = null,
+            string text = null,
+            double? alpha = null,
+            int? rrfK = null,
+            bool? rerank = null,
+            bool includeText = false)
+        {
+            bool hasVec = vector != null && vector.Count > 0;
+            bool hasText = !string.IsNullOrWhiteSpace(text);
+            if (!hasVec && !hasText)
+                throw new ArgumentException("VectorSearch requires a query vector or non-empty text.");
+            if (take <= 0) take = 10;
+            if (string.IsNullOrWhiteSpace(vectorField)) vectorField = "Embedding";
+            if (string.IsNullOrWhiteSpace(distanceMetric)) distanceMetric = "cosine";
+
+            var store = VectorStore;
+            if (store != null)
+            {
+                var req = new VectorSearchRequest
+                {
+                    Vector = vector,
+                    Text = text,
+                    K = take,
+                    DistanceMetric = distanceMetric,
+                    Collection = collection,
+                    Namespace = namespaceName,
+                    IncludeMetadata = true,
+                    IncludeText = includeText,
+                    Alpha = alpha,
+                    RrfK = rrfK,
+                    Rerank = rerank,
+                };
+                if (VectorStoreOnly)
+                {
+                    var hits = RunStoreSearchAsync(store, req).GetAwaiter().GetResult();
+                    return MaterializeVectorHits(store, hits, take, vectorField);
+                }
+                try
+                {
+                    var hits = RunStoreSearchAsync(store, req).GetAwaiter().GetResult();
+                    return HydrateVectorHitsFromDb(store, hits, take);
+                }
+                catch (Exception ex) when (hasVec && (ex is HttpRequestException || ex is TaskCanceledException || ex is IOException || ex is InvalidOperationException))
+                {
+                    // Fall through to SQL / in-memory vector search when external vector store is unreachable.
+                }
+            }
+            else if (hasText)
+            {
+                throw new InvalidOperationException("Text or hybrid VectorSearch requires an attached VectorStore.");
+            }
+
+            RequireRelationalEngine();
+            if (!hasVec)
+                throw new ArgumentException("VectorSearch requires a query vector when no VectorStore is available.");
+
             // 1. Primary path: native vector query. SQL Server has VECTOR_DISTANCE
             //    and Postgres has pgvector; SQLite has no vector operator, so it is
             //    skipped outright rather than issuing SQL that can only fail and
@@ -4365,13 +5253,28 @@ ${(() => {
         private readonly TableClient<T> _table;
 
         public ViewClient(string connectionString, string viewName)
+            : this(connectionString, viewName, null)
         {
-            _table = new TableClient<T>(connectionString, viewName);
+        }
+
+        public ViewClient(string connectionString, string viewName, An5DbContext context)
+        {
+            _table = new TableClient<T>(connectionString, viewName, context);
         }
 
         public string ConnectionString => _table.ConnectionString;
         public string ViewName => _table.TableName;
         public An5Dialect Dialect => _table.Dialect;
+        public IVectorStoreProvider VectorStore => _table.VectorStore;
+        public bool VectorStoreOnly => _table.VectorStoreOnly;
+
+        public void SetVectorStore(IVectorStoreProvider store) => _table.SetVectorStore(store);
+
+        public ViewClient<T> WithVectorStore(IVectorStoreProvider store)
+        {
+            _table.SetVectorStore(store);
+            return this;
+        }
 
         public List<T> QueryRaw(string query, Dictionary<string, object> parameters = null)
             => _table.QueryRaw(query, parameters);
@@ -4397,8 +5300,27 @@ ${(() => {
         public int Count(object args)
             => _table.Count(args);
 
+        public List<T> VectorSearch(VectorSearchArgs args)
+            => _table.VectorSearch(args);
+
         public List<T> VectorSearch(List<double> vector, int take = 10, string whereClause = null, Dictionary<string, object> parameters = null, string vectorField = "Embedding", string distanceMetric = "cosine")
             => _table.VectorSearch(vector, take, whereClause, parameters, vectorField, distanceMetric);
+
+        public List<T> VectorSearch(
+            List<double> vector,
+            int take,
+            string whereClause,
+            Dictionary<string, object> parameters,
+            string vectorField,
+            string distanceMetric,
+            string collection,
+            string namespaceName = null,
+            string text = null,
+            double? alpha = null,
+            int? rrfK = null,
+            bool? rerank = null,
+            bool includeText = false)
+            => _table.VectorSearch(vector, take, whereClause, parameters, vectorField, distanceMetric, collection, namespaceName, text, alpha, rrfK, rerank, includeText);
 
         public Dictionary<string, object> Aggregate(
             string whereClause = null,

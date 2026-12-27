@@ -249,16 +249,21 @@ func GetDefaultConnectionString() string {
 package an5client
 
 import (
+\t"bytes"
 \t"context"
 \t"crypto/rand"
 \t"database/sql"
 \t"encoding/json"
+\t"errors"
 \t"fmt"
+\t"io"
 \t"math"
 \t"net"
+\t"net/http"
 \t"net/url"
 \t"reflect"
 \t"sort"
+\t"strconv"
 \t"strings"
 \t"time"
 )
@@ -963,7 +968,7 @@ func SortOrderPtr(s SortOrder) *SortOrder { return &s }
     }
     // ─── An5DbContext ──────────────────────────────────────────────────────────
     generateDbContext(models) {
-        let content = `// An5DbContext represents the main ORM database context.\ntype An5DbContext struct {\n\tDB      *sql.DB\n\tDialect Dialect\n`;
+        let content = `// An5DbContext represents the main ORM database context.\ntype An5DbContext struct {\n\tDB               *sql.DB\n\tDialect          Dialect\n\tConnectionString string\n\tVectorStore      VectorStoreProvider\n\tVectorStoreOnly  bool\n`;
         for (const model of models) {
             const name = this.capitalize(model.name);
             const client = model.isView ? 'ViewClient' : 'TableClient';
@@ -977,19 +982,70 @@ func NewAn5DbContext(db *sql.DB) *An5DbContext {
 \treturn NewAn5DbContextWithConnStr(db, "")
 }
 
-// NewAn5DbContextWithConnStr initializes the ORM context with dialect detection.
+// NewAn5DbContextWithConnStr initializes the ORM context with dialect and vector-URI detection.
 func NewAn5DbContextWithConnStr(db *sql.DB, connStr string) *An5DbContext {
 \td := detectDialect(connStr)
-\tctx := &An5DbContext{DB: db, Dialect: d}
+\tvar store VectorStoreProvider
+\tvectorOnly := false
+\tif db == nil && IsVectorConnectionString(connStr) {
+\t\tif s, err := CreateVectorStore(connStr); err == nil {
+\t\t\tstore = s
+\t\t}
+\t\tvectorOnly = true
+\t}
+\tctx := &An5DbContext{
+\t\tDB:               db,
+\t\tDialect:          d,
+\t\tConnectionString: connStr,
+\t\tVectorStore:      store,
+\t\tVectorStoreOnly:  vectorOnly,
+\t}
 `;
         for (const model of models) {
             const name = this.capitalize(model.name);
             const client = model.isView ? 'NewViewClient' : 'NewTableClient';
             content += `\tclient${name} := ${client}[${model.name}](db, "${(0, types_1.dottedTableName)(model)}", d)\n`;
+            content += `\tclient${name}.SetVectorStore(store)\n`;
+            if (model.isView) {
+                content += `\tclient${name}.table.VectorStoreOnly = vectorOnly\n`;
+            }
+            else {
+                content += `\tclient${name}.VectorStoreOnly = vectorOnly\n`;
+            }
             content += `\tctx.${name}s = client${name}\n`;
             content += `\tctx.${name}  = client${name}\n`;
         }
         content += `\treturn ctx\n}\n\n`;
+        content += `// NewAn5DbContextVector initializes a vector-only ORM context from an external vector DB connection string.\nfunc NewAn5DbContextVector(connStr string, httpClient ...HTTPDoer) (*An5DbContext, error) {\n\tstore, err := CreateVectorStore(connStr, httpClient...)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tctx := NewAn5DbContextWithConnStr(nil, connStr)\n\tctx.VectorStoreOnly = true\n`;
+        for (const model of models) {
+            const name = this.capitalize(model.name);
+            if (model.isView) {
+                content += `\tctx.${name}s.table.VectorStoreOnly = true\n`;
+            }
+            else {
+                content += `\tctx.${name}s.VectorStoreOnly = true\n`;
+            }
+        }
+        content += `\tctx.SetVectorStore(store)\n\treturn ctx, nil\n}\n\n`;
+        content += `// NewAn5DbContextWithVector initializes a vector-only ORM context backed by the given store.\nfunc NewAn5DbContextWithVector(store VectorStoreProvider) *An5DbContext {\n\tctx := NewAn5DbContext(nil)\n\tctx.VectorStoreOnly = true\n`;
+        for (const model of models) {
+            const name = this.capitalize(model.name);
+            if (model.isView) {
+                content += `\tctx.${name}s.table.VectorStoreOnly = true\n`;
+            }
+            else {
+                content += `\tctx.${name}s.VectorStoreOnly = true\n`;
+            }
+        }
+        content += `\tctx.SetVectorStore(store)\n\treturn ctx\n}\n\n`;
+        content += `// SetVectorStore attaches an external vector database provider to the context and all model handles.\nfunc (c *An5DbContext) SetVectorStore(store VectorStoreProvider) {\n\tc.VectorStore = store\n`;
+        for (const model of models) {
+            const name = this.capitalize(model.name);
+            content += `\tif c.${name}s != nil { c.${name}s.SetVectorStore(store) }\n`;
+        }
+        content += `}\n\n`;
+        content += `// WithVectorStore attaches an external vector store and returns the context for chaining.\nfunc (c *An5DbContext) WithVectorStore(store VectorStoreProvider) *An5DbContext {\n\tc.SetVectorStore(store)\n\treturn c\n}\n\n`;
+        content += `// VectorHealth returns health status from the attached external vector store.\nfunc (c *An5DbContext) VectorHealth(ctx context.Context) (map[string]interface{}, error) {\n\tif c.VectorStore == nil {\n\t\treturn nil, fmt.Errorf("no vector store configured on this client")\n\t}\n\treturn c.VectorStore.Health(ctx)\n}\n\n`;
         content += `// ModelTypes maps model names to reflect.Type for reflection-based eager relation hydration.\nvar ModelTypes = map[string]reflect.Type{\n`;
         for (const model of models) {
             content += `\t"${model.name}": reflect.TypeOf(${model.name}{}),\n`;
@@ -1001,10 +1057,12 @@ func NewAn5DbContextWithConnStr(db *sql.DB, connStr string) *An5DbContext {
     generateTableClientStruct() {
         return `// TableClient provides generic type-safe ORM operations for model T.
 type TableClient[T any] struct {
-\tDB        *sql.DB
-\tDialect   Dialect
-\tTableName string
-\tModelName string
+\tDB              *sql.DB
+\tDialect         Dialect
+\tTableName       string
+\tModelName       string
+\tVectorStore     VectorStoreProvider
+\tVectorStoreOnly bool
 }
 
 // NewTableClient creates a typed table client.
@@ -1023,6 +1081,24 @@ func NewTableClient[T any](db *sql.DB, tableName string, dialect Dialect) *Table
 \t\tTableName: tableName,
 \t\tModelName: modelName,
 \t}
+}
+
+// SetVectorStore attaches an external vector store to this table client.
+func (c *TableClient[T]) SetVectorStore(store VectorStoreProvider) {
+\tc.VectorStore = store
+}
+
+// WithVectorStore attaches an external vector store and returns the table client for chaining.
+func (c *TableClient[T]) WithVectorStore(store VectorStoreProvider) *TableClient[T] {
+\tc.VectorStore = store
+\treturn c
+}
+
+func (c *TableClient[T]) requireSQL() error {
+\tif c.VectorStoreOnly || c.DB == nil {
+\t\treturn fmt.Errorf("relational operation requires a SQL database; this client is configured in vector-only mode")
+\t}
+\treturn nil
 }
 
 // quoteName quotes a column/identifier for the dialect.
@@ -1142,7 +1218,18 @@ func (c *ViewClient[T]) QueryRaw(ctx context.Context, query string, args ...inte
 \treturn c.table.QueryRaw(ctx, query, args...)
 }
 
-// VectorSearch searches a vector column of the view.
+// SetVectorStore attaches an external vector store to the view client.
+func (c *ViewClient[T]) SetVectorStore(store VectorStoreProvider) {
+\tc.table.SetVectorStore(store)
+}
+
+// WithVectorStore attaches an external vector store and returns the view client for chaining.
+func (c *ViewClient[T]) WithVectorStore(store VectorStoreProvider) *ViewClient[T] {
+\tc.table.SetVectorStore(store)
+\treturn c
+}
+
+// VectorSearch searches a vector column or external vector store for the view.
 func (c *ViewClient[T]) VectorSearch(ctx context.Context, vector []float64, opts ...VectorSearchOptions) ([]T, error) {
 \treturn c.table.VectorSearch(ctx, vector, opts...)
 }
@@ -1180,6 +1267,9 @@ func (c *TableClient[T]) queryAndScan(ctx context.Context, query string, args ..
 
 // queryAndScanReflect executes a SELECT query and scans each row into a struct of targetType.
 func (c *TableClient[T]) queryAndScanReflect(ctx context.Context, targetType reflect.Type, query string, args ...interface{}) ([]reflect.Value, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
+\t}
 \trows, err := c.DB.QueryContext(ctx, query, args...)
 \tif err != nil {
 \t\treturn nil, err
@@ -1876,6 +1966,9 @@ func (c *TableClient[T]) FindUnique(ctx context.Context, args interface{}) (*T, 
 
 // Count returns total records matching criteria.
 func (c *TableClient[T]) Count(ctx context.Context, args interface{}) (int64, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn 0, err
+\t}
 \tclause, _, _, _, _, queryArgs, err := c.parseArgs(args)
 \tif err != nil {
 \t\treturn 0, err
@@ -2017,6 +2110,9 @@ func (c *TableClient[T]) findInsertedRow(ctx context.Context, whereParts []strin
 // Create inserts a new record and returns it, retrieving database-generated
 // primary keys and server defaults across dialects.
 func (c *TableClient[T]) Create(ctx context.Context, entity *T) (*T, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
+\t}
 \tif entity == nil {
 \t\treturn nil, fmt.Errorf("create requires a non-nil entity")
 \t}
@@ -2191,6 +2287,9 @@ func (c *TableClient[T]) CreateMany(ctx context.Context, entities []*T) (int64, 
 
 // Update updates an existing record identified by its primary key field (isId tag or "id" column).
 func (c *TableClient[T]) Update(ctx context.Context, entity *T) (*T, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
+\t}
 \tval := reflect.ValueOf(entity).Elem()
 \ttyp := val.Type()
 
@@ -2231,6 +2330,9 @@ func (c *TableClient[T]) Update(ctx context.Context, entity *T) (*T, error) {
 
 // UpdateMany updates multiple records matching where criteria with given data fields.
 func (c *TableClient[T]) UpdateMany(ctx context.Context, whereArgs interface{}, data map[string]interface{}) (int64, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn 0, err
+\t}
 \tvar sets []string
 \tvar execArgs []interface{}
 
@@ -2258,6 +2360,9 @@ func (c *TableClient[T]) UpdateMany(ctx context.Context, whereArgs interface{}, 
 
 // Delete removes a record by primary key value.
 func (c *TableClient[T]) Delete(ctx context.Context, id interface{}) (bool, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn false, err
+\t}
 \t_, idCol, _ := c.resolvePrimaryKeyIndex(reflect.TypeOf((*T)(nil)).Elem())
 \tif idCol == "" {
 \t\tidCol = "id"
@@ -2273,6 +2378,9 @@ func (c *TableClient[T]) Delete(ctx context.Context, id interface{}) (bool, erro
 
 // DeleteMany removes records matching where criteria.
 func (c *TableClient[T]) DeleteMany(ctx context.Context, args interface{}) (int64, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn 0, err
+\t}
 \tclause, _, _, _, _, queryArgs, err := c.parseArgs(args)
 \tif err != nil {
 \t\treturn 0, err
@@ -2313,6 +2421,9 @@ func (c *TableClient[T]) QueryRaw(ctx context.Context, query string, args ...int
 
 // ExecuteRaw executes a non-SELECT raw SQL and returns affected rows count.
 func (c *TableClient[T]) ExecuteRaw(ctx context.Context, query string, args ...interface{}) (int64, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn 0, err
+\t}
 \tres, err := c.DB.ExecContext(ctx, query, args...)
 \tif err != nil {
 \t\treturn 0, err
@@ -2322,6 +2433,9 @@ func (c *TableClient[T]) ExecuteRaw(ctx context.Context, query string, args ...i
 
 // Transaction executes fn within a database transaction, rolling back on error.
 func (c *TableClient[T]) Transaction(ctx context.Context, fn func(tx *sql.Tx) error) error {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn err
+\t}
 \ttx, err := c.DB.BeginTx(ctx, nil)
 \tif err != nil {
 \t\treturn err
@@ -2934,6 +3048,9 @@ func (c *TableClient[T]) buildHavingFromStruct(v reflect.Value, bySet map[string
 
 // Aggregate returns aggregate calculations (count, sum, avg, min, max).
 func (c *TableClient[T]) Aggregate(ctx context.Context, args AggregateArgs) (map[string]interface{}, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
+\t}
 \tclause, _, _, _, _, queryArgs, err := c.parseArgs(args.Where)
 \tif err != nil {
 \t\treturn nil, err
@@ -2999,6 +3116,9 @@ func (c *TableClient[T]) Aggregate(ctx context.Context, args AggregateArgs) (map
 
 // GroupBy groups records by specified columns and computes aggregates, HAVING, ORDER BY, and pagination.
 func (c *TableClient[T]) GroupBy(ctx context.Context, args interface{}) ([]map[string]interface{}, error) {
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
+\t}
 \tif args == nil {
 \t\treturn nil, fmt.Errorf("GroupBy requires arguments")
 \t}
@@ -4742,35 +4862,907 @@ func (c *TableClient[T]) buildWhereFromStructWithContext(v reflect.Value, modelN
     }
     // ─── VectorSearch ──────────────────────────────────────────────────────────
     generateVectorSearch() {
-        return `// VectorSearchOptions contains options for vector similarity queries.
-type VectorSearchOptions struct {
-\tTake           int
-\tWhere          interface{}
-\tVectorField    string
-\tDistanceMetric string // "cosine" | "euclidean" | "dot"
+        return `// VectorProviderError is returned when an external vector database HTTP call fails.
+type VectorProviderError struct {
+\tProvider string
+\tStatus   int
+\tMessage  string
 }
 
-// VectorSearch performs native SQL vector similarity search with in-memory fallback.
-// Primary: SQL Server VECTOR_DISTANCE (MSSQL) or pgvector operators (Postgres).
-// Fallback: in-memory cosine/euclidean/dot similarity if DB lacks native extensions.
+func (e *VectorProviderError) Error() string {
+\treturn fmt.Sprintf("%s: %s", e.Provider, e.Message)
+}
+
+// VectorRecord represents a vector point to upsert into an external vector store.
+type VectorRecord struct {
+\tID       string                 \`json:"id"\`
+\tVector   []float64              \`json:"vector"\`
+\tText     string                 \`json:"text,omitempty"\`
+\tMetadata map[string]interface{} \`json:"metadata,omitempty"\`
+}
+
+// VectorSearchHit represents a single search hit returned by an external vector store.
+type VectorSearchHit struct {
+\tID       string                 \`json:"id"\`
+\tDistance float64                \`json:"distance"\`
+\tMetadata map[string]interface{} \`json:"metadata,omitempty"\`
+\tVector   []float64              \`json:"vector,omitempty"\`
+}
+
+// VectorSearchRequest carries dense, BM25 text, and hybrid search parameters to a VectorStoreProvider.
+type VectorSearchRequest struct {
+\tVector          []float64
+\tText            string
+\tK               int
+\tDistanceMetric  string
+\tFilter          map[string]interface{}
+\tCollection      string
+\tNamespace       string
+\tIncludeMetadata *bool
+\tIncludeVectors  bool
+\tIncludeText     bool
+\tAlpha           *float64
+\tRrfK            *int
+\tRerank          *bool
+\tRerankingMethod string
+}
+
+// HTTPDoer abstracts *http.Client so custom transports or offline mocks can be injected.
+type HTTPDoer interface {
+\tDo(req *http.Request) (*http.Response, error)
+}
+
+// VectorStoreProvider abstracts external vector databases (such as NBase).
+type VectorStoreProvider interface {
+\tProvider() string
+\tEndpoint() string
+\tIDField() string
+\tModelField() string
+\tHealth(ctx context.Context) (map[string]interface{}, error)
+\tUpsert(ctx context.Context, records []VectorRecord, collection string, namespace string) (int, error)
+\tSearch(ctx context.Context, req *VectorSearchRequest) ([]VectorSearchHit, error)
+}
+
+// HybridVectorStoreProvider is optionally implemented by stores supporting BM25 text and hybrid search (NBase).
+type HybridVectorStoreProvider interface {
+\tVectorStoreProvider
+\tSearchText(ctx context.Context, query string, req *VectorSearchRequest) ([]VectorSearchHit, error)
+\tSearchHybrid(ctx context.Context, vector []float64, text string, req *VectorSearchRequest) ([]VectorSearchHit, error)
+}
+
+// DetectVectorProvider returns the vector provider scheme for connStr, or "".
+func DetectVectorProvider(connStr string) string {
+\tlower := strings.ToLower(strings.TrimSpace(connStr))
+\tfor _, prefix := range []string{"nbase+https:", "nbase+http:", "nbase:"} {
+\t\tif strings.HasPrefix(lower, prefix) {
+\t\t\treturn "nbase"
+\t\t}
+\t}
+\treturn ""
+}
+
+// IsVectorConnectionString reports whether connStr targets an external vector database.
+func IsVectorConnectionString(connStr string) bool {
+\treturn DetectVectorProvider(connStr) != ""
+}
+
+func fnvHashNBaseID(value string) string {
+\tvar h uint64 = 0xcbf29ce484222325
+\tfor i := 0; i < len(value); i++ {
+\t\th ^= uint64(value[i])
+\t\th *= 0x100000001b3
+\t}
+\treturn strconv.FormatUint(h&0x7fffffffffffffff, 10)
+}
+
+func isASCIIUint64String(s string) bool {
+\tif s == "" {
+\t\treturn false
+\t}
+\tfor i := 0; i < len(s); i++ {
+\t\tif s[i] < '0' || s[i] > '9' {
+\t\t\treturn false
+\t\t}
+\t}
+\t_, err := strconv.ParseUint(s, 10, 64)
+\treturn err == nil
+}
+
+func toNBaseWireID(id string) string {
+\tif isASCIIUint64String(id) {
+\t\treturn id
+\t}
+\treturn fnvHashNBaseID(id)
+}
+
+func resolveNBaseHitID(wireID string, metadata map[string]interface{}, idField, modelField string) string {
+\tscalar := func(v interface{}) string {
+\t\tif v == nil {
+\t\t\treturn ""
+\t\t}
+\t\tswitch t := v.(type) {
+\t\tcase json.Number:
+\t\t\treturn t.String()
+\t\tcase float64:
+\t\t\tif t == float64(int64(t)) {
+\t\t\t\treturn strconv.FormatInt(int64(t), 10)
+\t\t\t}
+\t\t\treturn strconv.FormatFloat(t, 'g', -1, 64)
+\t\tdefault:
+\t\t\treturn fmt.Sprint(t)
+\t\t}
+\t}
+\tvar raw, model string
+\tif metadata != nil {
+\t\traw = scalar(metadata[idField])
+\t\tmodel = scalar(metadata[modelField])
+\t}
+\tif raw != "" {
+\t\tif model != "" {
+\t\t\treturn model + ":" + raw
+\t\t}
+\t\treturn raw
+\t}
+\tif isASCIIUint64String(wireID) {
+\t\treturn ""
+\t}
+\tif idx := strings.IndexByte(wireID, ':'); idx >= 0 {
+\t\treturn wireID[idx+1:]
+\t}
+\treturn wireID
+}
+
+func normalizeNBaseCollectionName(name string) (string, error) {
+\tcol := strings.TrimSpace(name)
+\tif col == "" || strings.EqualFold(col, "default") {
+\t\treturn "", nil
+\t}
+\tif len(col) > 64 {
+\t\treturn "", fmt.Errorf("nbase: collection name must match [A-Za-z0-9_-]{1,64}")
+\t}
+\tfor i := 0; i < len(col); i++ {
+\t\tch := col[i]
+\t\tif !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+\t\t\treturn "", fmt.Errorf("nbase: collection name must match [A-Za-z0-9_-]{1,64}")
+\t\t}
+\t}
+\treturn col, nil
+}
+
+// NBaseVectorClient is the built-in REST client for NBase vector search (dense, BM25 text, and hybrid).
+type NBaseVectorClient struct {
+\tendpoint   string
+\ttoken      string
+\tidField    string
+\tmodelField string
+\tmethod     string
+\tcollection string
+\ttimeout    time.Duration
+\thttpClient HTTPDoer
+}
+
+// NewNBaseVectorStore parses an nbase:// connection string into an NBaseVectorClient.
+func NewNBaseVectorStore(connStr string, httpClient ...HTTPDoer) (*NBaseVectorClient, error) {
+\traw := strings.TrimSpace(connStr)
+\tlower := strings.ToLower(raw)
+\tdefaultScheme := "http"
+\tvar rest string
+\tswitch {
+\tcase strings.HasPrefix(lower, "nbase+https:"):
+\t\tdefaultScheme = "https"
+\t\trest = raw[len("nbase+https:"):]
+\tcase strings.HasPrefix(lower, "nbase+http:"):
+\t\trest = raw[len("nbase+http:"):]
+\tcase strings.HasPrefix(lower, "nbase:"):
+\t\trest = raw[len("nbase:"):]
+\tdefault:
+\t\treturn nil, fmt.Errorf("not an nbase connection string: %s", raw)
+\t}
+\trest = strings.TrimPrefix(rest, "//")
+\tpathPart := rest
+\tqueryPart := ""
+\tif qIdx := strings.IndexByte(rest, '?'); qIdx != -1 {
+\t\tpathPart = rest[:qIdx]
+\t\tqueryPart = rest[qIdx+1:]
+\t}
+\tq, _ := url.ParseQuery(queryPart)
+\ttrimmed := strings.TrimRight(strings.TrimSpace(pathPart), "/")
+\tvar tailCol string
+\tif trimmed != "" && !strings.Contains(trimmed, "://") {
+\t\tif slash := strings.IndexByte(trimmed, '/'); slash != -1 {
+\t\t\trawTail := trimmed[slash+1:]
+\t\t\tif unesc, err := url.PathUnescape(rawTail); err == nil {
+\t\t\t\ttailCol = unesc
+\t\t\t} else {
+\t\t\t\ttailCol = rawTail
+\t\t\t}
+\t\t\ttrimmed = trimmed[:slash]
+\t\t}
+\t}
+\tif strings.EqualFold(q.Get("ssl"), "true") || strings.EqualFold(q.Get("tls"), "true") || strings.EqualFold(q.Get("scheme"), "https") {
+\t\tdefaultScheme = "https"
+\t}
+\tendpoint := defaultScheme + "://localhost:1307"
+\tif trimmed != "" {
+\t\tif strings.Contains(trimmed, "://") {
+\t\t\tendpoint = strings.TrimRight(trimmed, "/")
+\t\t} else {
+\t\t\tendpoint = defaultScheme + "://" + trimmed
+\t\t}
+\t}
+\ttimeout := 30 * time.Second
+\tif msStr := q.Get("timeoutMs"); msStr != "" {
+\t\tif ms, err := strconv.Atoi(msStr); err == nil && ms > 0 {
+\t\t\ttimeout = time.Duration(ms) * time.Millisecond
+\t\t}
+\t}
+\tidField := strings.TrimSpace(q.Get("idField"))
+\tif idField == "" {
+\t\tidField = "an5Id"
+\t}
+\tmodelField := strings.TrimSpace(q.Get("modelField"))
+\tif modelField == "" {
+\t\tmodelField = "an5Model"
+\t}
+\tcollection := strings.TrimSpace(q.Get("collection"))
+\tif collection == "" {
+\t\tcollection = strings.TrimSpace(q.Get("namespace"))
+\t}
+\tif collection == "" {
+\t\tcollection = strings.TrimSpace(tailCol)
+\t}
+\ttoken := strings.TrimSpace(q.Get("token"))
+\tif token == "" {
+\t\ttoken = strings.TrimSpace(q.Get("apiKey"))
+\t}
+\tvar doer HTTPDoer
+\tif len(httpClient) > 0 && httpClient[0] != nil {
+\t\tdoer = httpClient[0]
+\t}
+\treturn &NBaseVectorClient{
+\t\tendpoint:   strings.TrimRight(endpoint, "/"),
+\t\ttoken:      token,
+\t\tidField:    idField,
+\t\tmodelField: modelField,
+\t\tmethod:     strings.TrimSpace(q.Get("method")),
+\t\tcollection: collection,
+\t\ttimeout:    timeout,
+\t\thttpClient: doer,
+\t}, nil
+}
+
+// CreateVectorStore builds a VectorStoreProvider from a supported vector URI.
+func CreateVectorStore(connStr string, httpClient ...HTTPDoer) (VectorStoreProvider, error) {
+\tswitch DetectVectorProvider(connStr) {
+\tcase "nbase":
+\t\treturn NewNBaseVectorStore(connStr, httpClient...)
+\tdefault:
+\t\treturn nil, fmt.Errorf("unsupported vector database connection string: %s", connStr)
+\t}
+}
+
+func (c *NBaseVectorClient) Provider() string   { return "nbase" }
+func (c *NBaseVectorClient) Endpoint() string   { return c.endpoint }
+func (c *NBaseVectorClient) IDField() string    { return c.idField }
+func (c *NBaseVectorClient) ModelField() string { return c.modelField }
+
+func (c *NBaseVectorClient) scopedPath(override, path string) (string, error) {
+\traw := strings.TrimSpace(override)
+\tif raw == "" {
+\t\traw = c.collection
+\t}
+\tcol, err := normalizeNBaseCollectionName(raw)
+\tif err != nil {
+\t\treturn "", err
+\t}
+\tif col != "" && strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/api/collections") {
+\t\treturn "/api/collections/" + url.PathEscape(col) + path[len("/api"):], nil
+\t}
+\treturn path, nil
+}
+
+func (c *NBaseVectorClient) doJSON(ctx context.Context, method, path string, body interface{}, out interface{}) error {
+\tvar reader io.Reader
+\tif body != nil {
+\t\tb, err := json.Marshal(body)
+\t\tif err != nil {
+\t\t\treturn err
+\t\t}
+\t\treader = bytes.NewReader(b)
+\t}
+\tdoer := c.httpClient
+\tif doer == nil {
+\t\tdoer = &http.Client{Timeout: c.timeout}
+\t}
+\treq, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, reader)
+\tif err != nil {
+\t\treturn err
+\t}
+\treq.Header.Set("Content-Type", "application/json")
+\tif c.token != "" {
+\t\treq.Header.Set("Authorization", "Bearer "+c.token)
+\t}
+\tresp, err := doer.Do(req)
+\tif err != nil {
+\t\treturn &VectorProviderError{Provider: "nbase", Message: err.Error()}
+\t}
+\tdefer resp.Body.Close()
+\traw, _ := io.ReadAll(resp.Body)
+\tif resp.StatusCode >= 400 {
+\t\treturn &VectorProviderError{
+\t\t\tProvider: "nbase",
+\t\t\tStatus:   resp.StatusCode,
+\t\t\tMessage:  fmt.Sprintf("HTTP %d on %s: %s", resp.StatusCode, path, string(raw)),
+\t\t}
+\t}
+\tif out != nil && len(raw) > 0 {
+\t\tdec := json.NewDecoder(bytes.NewReader(raw))
+\t\tdec.UseNumber()
+\t\tif err := dec.Decode(out); err != nil {
+\t\t\treturn err
+\t\t}
+\t}
+\treturn nil
+}
+
+func (c *NBaseVectorClient) Health(ctx context.Context) (map[string]interface{}, error) {
+\tvar res map[string]interface{}
+\tif err := c.doJSON(ctx, "GET", "/health", nil, &res); err != nil {
+\t\tvar vpErr *VectorProviderError
+\t\tif errors.As(err, &vpErr) && vpErr.Status == 503 {
+\t\t\treturn map[string]interface{}{"ok": false, "provider": "nbase", "status": "error", "error": vpErr.Message}, nil
+\t\t}
+\t\treturn map[string]interface{}{"ok": false, "provider": "nbase", "error": err.Error()}, err
+\t}
+\tif res == nil {
+\t\tres = map[string]interface{}{}
+\t}
+\tres["ok"] = res["status"] == "ok"
+\tres["provider"] = "nbase"
+\treturn res, nil
+}
+
+func (c *NBaseVectorClient) Upsert(ctx context.Context, records []VectorRecord, collection, namespace string) (int, error) {
+\tif len(records) == 0 {
+\t\treturn 0, nil
+\t}
+\toverride := collection
+\tif override == "" {
+\t\toverride = namespace
+\t}
+\tpath, err := c.scopedPath(override, "/api/vectors")
+\tif err != nil {
+\t\treturn 0, err
+\t}
+\tpayload := make([]map[string]interface{}, 0, len(records))
+\tfor _, rec := range records {
+\t\tentry := map[string]interface{}{
+\t\t\t"id":     toNBaseWireID(rec.ID),
+\t\t\t"vector": rec.Vector,
+\t\t}
+\t\tif rec.Metadata != nil {
+\t\t\tentry["metadata"] = rec.Metadata
+\t\t}
+\t\tif rec.Text != "" {
+\t\t\tentry["text"] = rec.Text
+\t\t}
+\t\tpayload = append(payload, entry)
+\t}
+\tvar res struct {
+\t\tAdded int \`json:"added"\`
+\t\tCount int \`json:"count"\`
+\t}
+\tif err := c.doJSON(ctx, "POST", path, map[string]interface{}{"vectors": payload}, &res); err != nil {
+\t\treturn 0, err
+\t}
+\tif res.Added != 0 {
+\t\treturn res.Added, nil
+\t}
+\tif res.Count != 0 {
+\t\treturn res.Count, nil
+\t}
+\treturn len(records), nil
+}
+
+func (c *NBaseVectorClient) buildSearchBody(req *VectorSearchRequest) map[string]interface{} {
+\tk := 10
+\tmetric := "cosine"
+\tincludeMeta := true
+\tincludeVectors := false
+\tif req != nil {
+\t\tif req.K > 0 {
+\t\t\tk = req.K
+\t\t}
+\t\tif req.DistanceMetric != "" {
+\t\t\tmetric = req.DistanceMetric
+\t\t}
+\t\tif req.IncludeMetadata != nil {
+\t\t\tincludeMeta = *req.IncludeMetadata
+\t\t}
+\t\tincludeVectors = req.IncludeVectors
+\t}
+\tbody := map[string]interface{}{
+\t\t"k":               k,
+\t\t"metric":          metric,
+\t\t"includeMetadata": includeMeta,
+\t\t"includeVectors":  includeVectors,
+\t}
+\tif c.method != "" {
+\t\tif c.method == "clustered" {
+\t\t\tbody["mode"] = "auto"
+\t\t} else {
+\t\t\tbody["mode"] = c.method
+\t\t}
+\t}
+\tif req != nil {
+\t\tif req.Filter != nil {
+\t\t\tbody["filters"] = req.Filter
+\t\t}
+\t\tif req.IncludeText {
+\t\t\tbody["includeText"] = true
+\t\t}
+\t\tif req.Alpha != nil {
+\t\t\tbody["alpha"] = *req.Alpha
+\t\t}
+\t\tif req.RrfK != nil {
+\t\t\tbody["rrfK"] = *req.RrfK
+\t\t}
+\t\tif req.Rerank != nil {
+\t\t\tbody["rerank"] = *req.Rerank
+\t\t}
+\t\tif req.RerankingMethod != "" {
+\t\t\tbody["rerankingMethod"] = req.RerankingMethod
+\t\t}
+\t}
+\treturn body
+}
+
+func (c *NBaseVectorClient) execSearch(ctx context.Context, basePath string, body map[string]interface{}, req *VectorSearchRequest) ([]VectorSearchHit, error) {
+\toverride := ""
+\tif req != nil {
+\t\toverride = req.Collection
+\t\tif override == "" {
+\t\t\toverride = req.Namespace
+\t\t}
+\t}
+\tpath, err := c.scopedPath(override, basePath)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tvar res struct {
+\t\tResults []struct {
+\t\t\tID       json.Number            \`json:"id"\`
+\t\t\tDistance float64                \`json:"distance"\`
+\t\t\tMetadata map[string]interface{} \`json:"metadata"\`
+\t\t\tVector   []float64              \`json:"vector"\`
+\t\t} \`json:"results"\`
+\t}
+\tif err := c.doJSON(ctx, "POST", path, body, &res); err != nil {
+\t\treturn nil, err
+\t}
+\thits := make([]VectorSearchHit, 0, len(res.Results))
+\tfor _, r := range res.Results {
+\t\tid := resolveNBaseHitID(r.ID.String(), r.Metadata, c.idField, c.modelField)
+\t\tif id == "" {
+\t\t\tid = r.ID.String()
+\t\t}
+\t\thits = append(hits, VectorSearchHit{
+\t\t\tID:       id,
+\t\t\tDistance: r.Distance,
+\t\t\tMetadata: r.Metadata,
+\t\t\tVector:   r.Vector,
+\t\t})
+\t}
+\treturn hits, nil
+}
+
+func (c *NBaseVectorClient) Search(ctx context.Context, req *VectorSearchRequest) ([]VectorSearchHit, error) {
+\tif req != nil && len(req.Vector) == 0 && strings.TrimSpace(req.Text) != "" {
+\t\treturn c.SearchText(ctx, req.Text, req)
+\t}
+\tif req != nil && len(req.Vector) > 0 && strings.TrimSpace(req.Text) != "" {
+\t\treturn c.SearchHybrid(ctx, req.Vector, req.Text, req)
+\t}
+\tvar vec []float64
+\tif req != nil {
+\t\tvec = req.Vector
+\t}
+\tbody := c.buildSearchBody(req)
+\tbody["query"] = vec
+\treturn c.execSearch(ctx, "/api/search", body, req)
+}
+
+func (c *NBaseVectorClient) SearchText(ctx context.Context, query string, req *VectorSearchRequest) ([]VectorSearchHit, error) {
+\tbody := c.buildSearchBody(req)
+\tbody["query"] = query
+\treturn c.execSearch(ctx, "/api/search/text", body, req)
+}
+
+func (c *NBaseVectorClient) SearchHybrid(ctx context.Context, vector []float64, text string, req *VectorSearchRequest) ([]VectorSearchHit, error) {
+\tbody := c.buildSearchBody(req)
+\tbody["vector"] = vector
+\tbody["text"] = text
+\treturn c.execSearch(ctx, "/api/search/hybrid", body, req)
+}
+
+// IndexVectorsOptions configures indexing relational vector columns into an external VectorStore.
+type IndexVectorsOptions struct {
+\tVectorField string
+\tTextField   string
+\tWhere       interface{}
+\tTake        int
+\tBatchSize   int
+\tCollection  string
+\tNamespace   string
+}
+
+// VectorSearchOptions contains options for vector similarity, BM25 text, and hybrid queries.
+type VectorSearchOptions struct {
+\tTake            int
+\tWhere           interface{}
+\tVectorField     string
+\tDistanceMetric  string // "cosine" | "euclidean" | "dot"
+\tCollection      string
+\tNamespace       string
+\tText            string
+\tAlpha           *float64
+\tRrfK            *int
+\tRerank          *bool
+\tIncludeText     bool
+\tRerankingMethod string
+}
+
+// IndexVectors reads stored vector rows from SQL and upserts them into the attached VectorStore.
+func (c *TableClient[T]) IndexVectors(ctx context.Context, opts ...IndexVectorsOptions) (int, error) {
+\tif c.VectorStore == nil {
+\t\treturn 0, fmt.Errorf("no vector store configured on this client")
+\t}
+\tif err := c.requireSQL(); err != nil {
+\t\treturn 0, fmt.Errorf("indexVectors requires a relational database, but this client is vector-only")
+\t}
+\tvar opt IndexVectorsOptions
+\tif len(opts) > 0 {
+\t\topt = opts[0]
+\t}
+\tvectorField := strings.TrimSpace(opt.VectorField)
+\tif vectorField == "" {
+\t\tvectorField = "embedding"
+\t}
+\tbatchSize := opt.BatchSize
+\tif batchSize <= 0 {
+\t\tbatchSize = 100
+\t}
+\ttextField := strings.TrimSpace(opt.TextField)
+
+\trows, err := c.FindMany(ctx, opt.Where)
+\tif err != nil {
+\t\treturn 0, err
+\t}
+\tif opt.Take > 0 && opt.Take < len(rows) {
+\t\trows = rows[:opt.Take]
+\t}
+\tvar sample T
+\tpkIdx, pkCol, _ := c.resolvePrimaryKeyIndex(reflect.TypeOf(sample))
+\tidField := c.VectorStore.IDField()
+\tif idField == "" {
+\t\tidField = "an5Id"
+\t}
+\tmodelField := c.VectorStore.ModelField()
+\tif modelField == "" {
+\t\tmodelField = "an5Model"
+\t}
+
+\ttotal := 0
+\tfor start := 0; start < len(rows); start += batchSize {
+\t\tend := start + batchSize
+\t\tif end > len(rows) {
+\t\t\tend = len(rows)
+\t\t}
+\t\tbatch := make([]VectorRecord, 0, end-start)
+\t\tfor _, row := range rows[start:end] {
+\t\t\trv := reflect.ValueOf(row)
+\t\t\tvecFieldVal := findFieldByDbTag(rv, vectorField)
+\t\t\tif !vecFieldVal.IsValid() {
+\t\t\t\tcontinue
+\t\t\t}
+\t\t\tvec := vectorComponents(vecFieldVal)
+\t\t\tif len(vec) == 0 {
+\t\t\t\tcontinue
+\t\t\t}
+\t\t\tvar pkVal interface{}
+\t\t\tif pkIdx >= 0 {
+\t\t\t\tpkVal, _ = unwrapReflectValue(rv.Field(pkIdx))
+\t\t\t} else if pkCol != "" {
+\t\t\t\tif f := findFieldByDbTag(rv, pkCol); f.IsValid() {
+\t\t\t\t\tpkVal, _ = unwrapReflectValue(f)
+\t\t\t\t}
+\t\t\t}
+\t\t\tif pkVal == nil {
+\t\t\t\tcontinue
+\t\t\t}
+\t\t\trid := fmt.Sprint(pkVal)
+\t\t\tif rid == "" {
+\t\t\t\tcontinue
+\t\t\t}
+\t\t\trec := VectorRecord{
+\t\t\t\tID:     c.ModelName + ":" + rid,
+\t\t\t\tVector: vec,
+\t\t\t\tMetadata: map[string]interface{}{
+\t\t\t\t\tidField:    rid,
+\t\t\t\t\tmodelField: c.ModelName,
+\t\t\t\t},
+\t\t\t}
+\t\t\tif textField != "" {
+\t\t\t\tif tfVal := findFieldByDbTag(rv, textField); tfVal.IsValid() {
+\t\t\t\t\tif rawText, ok := unwrapReflectValue(tfVal); ok && rawText != nil {
+\t\t\t\t\t\trec.Text = fmt.Sprint(rawText)
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t\tbatch = append(batch, rec)
+\t\t}
+\t\tif len(batch) > 0 {
+\t\t\tn, err := c.VectorStore.Upsert(ctx, batch, opt.Collection, opt.Namespace)
+\t\t\tif err != nil {
+\t\t\t\treturn 0, err
+\t\t\t}
+\t\t\ttotal += n
+\t\t}
+\t}
+\treturn total, nil
+}
+
+func runStoreSearchRequest(ctx context.Context, store VectorStoreProvider, req *VectorSearchRequest) ([]VectorSearchHit, error) {
+\tif hyb, ok := store.(HybridVectorStoreProvider); ok && strings.TrimSpace(req.Text) != "" {
+\t\tif len(req.Vector) == 0 {
+\t\t\treturn hyb.SearchText(ctx, req.Text, req)
+\t\t}
+\t\treturn hyb.SearchHybrid(ctx, req.Vector, req.Text, req)
+\t}
+\treturn store.Search(ctx, req)
+}
+
+func setNumericOrStringField(field reflect.Value, raw interface{}) {
+\tif !field.IsValid() || !field.CanSet() || raw == nil {
+\t\treturn
+\t}
+\tif field.Kind() == reflect.Ptr {
+\t\tif field.IsNil() {
+\t\t\tfield.Set(reflect.New(field.Type().Elem()))
+\t\t}
+\t\tfield = field.Elem()
+\t}
+\tif jn, ok := raw.(json.Number); ok {
+\t\traw = jn.String()
+\t}
+\tswitch field.Kind() {
+\tcase reflect.String:
+\t\tfield.SetString(fmt.Sprint(raw))
+\tcase reflect.Int, reflect.Int32, reflect.Int64:
+\t\tif n, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64); err == nil {
+\t\t\tfield.SetInt(n)
+\t\t}
+\tcase reflect.Float32, reflect.Float64:
+\t\tif f, err := strconv.ParseFloat(fmt.Sprint(raw), 64); err == nil {
+\t\t\tfield.SetFloat(f)
+\t\t}
+\tcase reflect.Bool:
+\t\tif b, ok := raw.(bool); ok {
+\t\t\tfield.SetBool(b)
+\t\t}
+\t}
+}
+
+func (c *TableClient[T]) materializeVectorHits(hits []VectorSearchHit, take int, vectorField string) []T {
+\ttargetType := reflect.TypeOf((*T)(nil)).Elem()
+\tfor targetType.Kind() == reflect.Ptr {
+\t\ttargetType = targetType.Elem()
+\t}
+\tresults := make([]T, 0, len(hits))
+\tidField := ""
+\tmodelField := ""
+\tif c.VectorStore != nil {
+\t\tidField = c.VectorStore.IDField()
+\t\tmodelField = c.VectorStore.ModelField()
+\t}
+\t_, pkCol, _ := c.resolvePrimaryKeyIndex(targetType)
+\tfor _, hit := range hits {
+\t\tptrVal := reflect.New(targetType)
+\t\tval := ptrVal.Elem()
+\t\tvar rid string
+\t\tif hit.Metadata != nil {
+\t\t\tfor k, v := range hit.Metadata {
+\t\t\t\tif k == modelField || k == "an5Model" {
+\t\t\t\t\tcontinue
+\t\t\t\t}
+\t\t\t\tif (idField != "" && k == idField) || k == "an5Id" {
+\t\t\t\t\trid = fmt.Sprint(v)
+\t\t\t\t\tcontinue
+\t\t\t\t}
+\t\t\t\tif f := findFieldByDbTag(val, k); f.IsValid() {
+\t\t\t\t\tsetNumericOrStringField(f, v)
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif rid == "" && hit.ID != "" {
+\t\t\tif colon := strings.IndexByte(hit.ID, ':'); colon >= 0 {
+\t\t\t\trid = hit.ID[colon+1:]
+\t\t\t} else {
+\t\t\t\trid = hit.ID
+\t\t\t}
+\t\t}
+\t\tif rid != "" && pkCol != "" {
+\t\t\tif pkf := findFieldByDbTag(val, pkCol); pkf.IsValid() {
+\t\t\t\tsetNumericOrStringField(pkf, rid)
+\t\t\t}
+\t\t}
+\t\tif len(hit.Vector) > 0 && vectorField != "" {
+\t\t\tif vf := findFieldByDbTag(val, vectorField); vf.IsValid() && vf.CanSet() {
+\t\t\t\tsetVectorField(vf, hit.Vector)
+\t\t\t}
+\t\t}
+\t\tif df := findFieldByDbTag(val, "distance"); df.IsValid() {
+\t\t\tsetNumericOrStringField(df, hit.Distance)
+\t\t}
+\t\tresults = append(results, val.Interface().(T))
+\t\tif take > 0 && len(results) >= take {
+\t\t\tbreak
+\t\t}
+\t}
+\treturn results
+}
+
+func (c *TableClient[T]) hydrateVectorHits(ctx context.Context, hits []VectorSearchHit, take int) ([]T, error) {
+\tids := make([]string, 0, len(hits))
+\tdistances := make(map[string]float64, len(hits))
+\tidField := "an5Id"
+\tif c.VectorStore != nil && c.VectorStore.IDField() != "" {
+\t\tidField = c.VectorStore.IDField()
+\t}
+\tfor _, h := range hits {
+\t\tvar rid string
+\t\tif h.Metadata != nil {
+\t\t\tif rawID, ok := h.Metadata[idField]; ok && rawID != nil {
+\t\t\t\tif jn, isNum := rawID.(json.Number); isNum {
+\t\t\t\t\trid = jn.String()
+\t\t\t\t} else {
+\t\t\t\t\trid = fmt.Sprint(rawID)
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif rid == "" && h.ID != "" {
+\t\t\tif colon := strings.IndexByte(h.ID, ':'); colon >= 0 {
+\t\t\t\trid = h.ID[colon+1:]
+\t\t\t} else {
+\t\t\t\trid = h.ID
+\t\t\t}
+\t\t}
+\t\tif rid == "" {
+\t\t\tcontinue
+\t\t}
+\t\tif _, seen := distances[rid]; !seen {
+\t\t\tids = append(ids, rid)
+\t\t\tdistances[rid] = h.Distance
+\t\t}
+\t}
+\tif len(ids) == 0 {
+\t\treturn []T{}, nil
+\t}
+
+\tpkIdx, pkCol, pkIsString := c.resolvePrimaryKeyIndex(reflect.TypeOf((*T)(nil)).Elem())
+\tif pkCol == "" {
+\t\tpkCol = "id"
+\t}
+\tphs := make([]string, len(ids))
+\tqueryArgs := make([]interface{}, len(ids))
+\tfor i, rid := range ids {
+\t\tphs[i] = c.ph(i + 1)
+\t\tif !pkIsString {
+\t\t\tif numID, parseErr := strconv.ParseInt(rid, 10, 64); parseErr == nil {
+\t\t\t\tqueryArgs[i] = numID
+\t\t\t\tcontinue
+\t\t\t}
+\t\t}
+\t\tqueryArgs[i] = rid
+\t}
+\tsqlQuery := fmt.Sprintf("SELECT * FROM %s WHERE %s IN (%s)", c.quoteTable(), c.quoteName(pkCol), strings.Join(phs, ", "))
+\trows, err := c.queryAndScan(ctx, sqlQuery, queryArgs...)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tbyKey := make(map[string]T, len(rows))
+\tfor _, row := range rows {
+\t\trv := reflect.ValueOf(row)
+\t\tvar pkVal interface{}
+\t\tif pkIdx >= 0 {
+\t\t\tpkVal, _ = unwrapReflectValue(rv.Field(pkIdx))
+\t\t} else if f := findFieldByDbTag(rv, pkCol); f.IsValid() {
+\t\t\tpkVal, _ = unwrapReflectValue(f)
+\t\t}
+\t\tif pkVal != nil {
+\t\t\tbyKey[fmt.Sprint(pkVal)] = row
+\t\t}
+\t}
+\tresults := make([]T, 0, len(ids))
+\tfor _, rid := range ids {
+\t\trow, ok := byKey[rid]
+\t\tif !ok {
+\t\t\tcontinue
+\t\t}
+\t\tif df := findFieldByDbTag(reflect.ValueOf(&row).Elem(), "distance"); df.IsValid() && df.CanSet() {
+\t\t\tsetNumericOrStringField(df, distances[rid])
+\t\t}
+\t\tresults = append(results, row)
+\t\tif take > 0 && len(results) >= take {
+\t\t\tbreak
+\t\t}
+\t}
+\treturn results, nil
+}
+
+// VectorSearch ranks table rows using an attached external VectorStore (including NBase BM25 text and hybrid search),
+// native SQL vector distance (PostgreSQL/MSSQL), or in-memory similarity fallback.
 func (c *TableClient[T]) VectorSearch(ctx context.Context, vector []float64, opts ...VectorSearchOptions) ([]T, error) {
 \ttake := 10
 \tvectorField := "embedding"
 \tdistanceMetric := "cosine"
-\tvar whereArgs interface{}
+\tvar opt VectorSearchOptions
 
 \tif len(opts) > 0 {
-\t\tif opts[0].Take > 0 { take = opts[0].Take }
-\t\tif opts[0].VectorField != "" { vectorField = opts[0].VectorField }
-\t\tif opts[0].DistanceMetric != "" { distanceMetric = opts[0].DistanceMetric }
-\t\twhereArgs = opts[0].Where
+\t\topt = opts[0]
+\t\tif opt.Take > 0 { take = opt.Take }
+\t\tif opt.VectorField != "" { vectorField = opt.VectorField }
+\t\tif opt.DistanceMetric != "" { distanceMetric = opt.DistanceMetric }
+\t}
+
+\tif len(vector) == 0 && strings.TrimSpace(opt.Text) == "" {
+\t\treturn nil, fmt.Errorf("vectorSearch requires a query vector or non-empty text")
+\t}
+
+\tif c.VectorStore != nil {
+\t\tincludeMeta := true
+\t\treq := &VectorSearchRequest{
+\t\t\tVector:          vector,
+\t\t\tText:            opt.Text,
+\t\t\tK:               take,
+\t\t\tDistanceMetric:  distanceMetric,
+\t\t\tCollection:      opt.Collection,
+\t\t\tNamespace:       opt.Namespace,
+\t\t\tIncludeMetadata: &includeMeta,
+\t\t\tIncludeText:     opt.IncludeText,
+\t\t\tAlpha:           opt.Alpha,
+\t\t\tRrfK:            opt.RrfK,
+\t\t\tRerank:          opt.Rerank,
+\t\t\tRerankingMethod: opt.RerankingMethod,
+\t\t}
+\t\tif wm, ok := opt.Where.(map[string]interface{}); ok {
+\t\t\treq.Filter = wm
+\t\t}
+\t\thits, err := runStoreSearchRequest(ctx, c.VectorStore, req)
+\t\tif err == nil {
+\t\t\tif c.VectorStoreOnly || c.DB == nil {
+\t\t\t\treturn c.materializeVectorHits(hits, take, vectorField), nil
+\t\t\t}
+\t\t\treturn c.hydrateVectorHits(ctx, hits, take)
+\t\t}
+\t\tvar vpErr *VectorProviderError
+\t\tif !errors.As(err, &vpErr) || len(vector) == 0 || c.VectorStoreOnly || c.DB == nil {
+\t\t\treturn nil, err
+\t\t}
+\t}
+
+\tif len(vector) == 0 {
+\t\treturn nil, fmt.Errorf("text or hybrid vectorSearch requires an attached VectorStore")
+\t}
+\tif err := c.requireSQL(); err != nil {
+\t\treturn nil, err
 \t}
 
 \twhereOffset := 1
 \tif c.Dialect == DialectPostgres {
 \t\twhereOffset = 2
 \t}
-\twhereCl, _, _, _, _, whereQueryArgs, err := c.parseArgsWithOffset(whereArgs, whereOffset)
+\twhereCl, _, _, _, _, whereQueryArgs, err := c.parseArgsWithOffset(opt.Where, whereOffset)
 \tif err != nil {
 \t\treturn nil, err
 \t}
@@ -4815,7 +5807,7 @@ func (c *TableClient[T]) VectorSearch(ctx context.Context, vector []float64, opt
 \t}
 
 \t// 2. Fallback: in-memory similarity
-\trows, err := c.FindMany(ctx, whereArgs)
+\trows, err := c.FindMany(ctx, opt.Where)
 \tif err != nil {
 \t\treturn nil, err
 \t}
@@ -4866,7 +5858,11 @@ func (c *TableClient[T]) VectorSearch(ctx context.Context, vector []float64, opt
 \tlimit := take
 \tif limit > len(scored) { limit = len(scored) }
 \tfor i := 0; i < limit; i++ {
-\t\tresult = append(result, scored[i].item)
+\t\titem := scored[i].item
+\t\tif df := findFieldByDbTag(reflect.ValueOf(&item).Elem(), "distance"); df.IsValid() && df.CanSet() {
+\t\t\tsetNumericOrStringField(df, scored[i].distance)
+\t\t}
+\t\tresult = append(result, item)
 \t}
 \treturn result, nil
 }
