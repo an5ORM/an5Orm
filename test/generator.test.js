@@ -385,10 +385,14 @@ testIf(hasAn5Client, 'an5Client/rust crate exists with models and client builder
   assertIncludes(clientContent, 'pub async fn vector_search(&self, args: &UserVectorSearchArgs)');
   assertIncludes(clientContent, 'pub async fn aggregate(&self, args: &UserAggregateArgs)');
   assertIncludes(clientContent, 'pub async fn create(&self, data: &UserCreateInput)');
+  assertIncludes(clientContent, 'pub async fn create_with_projections(');
   assertIncludes(clientContent, 'pub async fn create_many(&self, data: &[UserCreateInput])');
+  assertIncludes(clientContent, 'pub async fn create_many_skip_duplicates(&self, data: &[UserCreateInput]) -> Result<u64>');
   assertIncludes(clientContent, 'pub async fn update_many(&self, args: &UserUpdateArgs)');
+  assertIncludes(clientContent, 'pub async fn delete(&self, args: &UserFindUniqueArgs) -> Result<Option<User>>');
   assertIncludes(clientContent, 'pub async fn delete_many(&self, args: &UserFindUniqueArgs)');
   assertIncludes(clientContent, 'pub async fn upsert(&self, args: &UserUpsertArgs)');
+  assertIncludes(clientContent, 'pub async fn upsert_with_projections(');
   assertIncludes(clientContent, '.table("User")');
   assertIncludes(clientContent, 'pub fn table(&self, name: &str) -> TableClient');
 

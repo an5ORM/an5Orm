@@ -899,7 +899,7 @@ impl<T> Default for RelationFilter<T> {
             'AdapterMetadata',
             'An5Adapter',
             ...(hasModels ? ['AggregateArgs', 'CountArgs', 'FindManyArgs', 'GroupByArgs'] : []),
-            ...(hasTables ? ['DeleteManyArgs', 'UpdateArgs', 'UpdateManyArgs', 'UpsertArgs'] : []),
+            ...(hasTables ? ['DeleteArgs', 'DeleteManyArgs', 'UpdateArgs', 'UpdateManyArgs', 'UpsertArgs'] : []),
             'RelationDef',
             'RowMap',
             'TableClient',
@@ -1250,11 +1250,34 @@ impl SqlBuilder {
             lines.push(`        deserialize_row(row)`);
             lines.push(`    }`);
             lines.push(``);
+            lines.push(`    pub async fn create_with_projections(`);
+            lines.push(`        &self,`);
+            lines.push(`        data: &${name}CreateInput,`);
+            lines.push(`        include: Option<&serde_json::Value>,`);
+            lines.push(`        select: Option<&[String]>,`);
+            lines.push(`    ) -> Result<${name}> {`);
+            lines.push(`        let select_val = select.map(|s| serde_json::json!(s));`);
+            lines.push(`        let row = self`);
+            lines.push(`            .db`);
+            lines.push(`            .table("${model.name}")`);
+            lines.push(`            .create_with_projections(&to_map(data)?, include, select_val.as_ref())`);
+            lines.push(`            .await?;`);
+            lines.push(`        deserialize_row(row)`);
+            lines.push(`    }`);
+            lines.push(``);
             lines.push(`    pub async fn create_many(&self, data: &[${name}CreateInput]) -> Result<u64> {`);
             lines.push(`        let rows = data.iter().map(to_map).collect::<Result<Vec<_>>>()?;`);
             lines.push(`        self.db`);
             lines.push(`            .table("${model.name}")`);
             lines.push(`            .create_many(&rows)`);
+            lines.push(`            .await`);
+            lines.push(`    }`);
+            lines.push(``);
+            lines.push(`    pub async fn create_many_skip_duplicates(&self, data: &[${name}CreateInput]) -> Result<u64> {`);
+            lines.push(`        let rows = data.iter().map(to_map).collect::<Result<Vec<_>>>()?;`);
+            lines.push(`        self.db`);
+            lines.push(`            .table("${model.name}")`);
+            lines.push(`            .create_many_skip_duplicates(&rows)`);
             lines.push(`            .await`);
             lines.push(`    }`);
             lines.push(``);
@@ -1278,11 +1301,17 @@ impl SqlBuilder {
             lines.push(`            .await`);
             lines.push(`    }`);
             lines.push(``);
-            lines.push(`    pub async fn delete(&self, args: &${name}FindUniqueArgs) -> Result<u64> {`);
-            lines.push(`        self.db`);
+            lines.push(`    pub async fn delete(&self, args: &${name}FindUniqueArgs) -> Result<Option<${name}>> {`);
+            lines.push(`        let row = self`);
+            lines.push(`            .db`);
             lines.push(`            .table("${model.name}")`);
-            lines.push(`            .delete_many(&DeleteManyArgs { r#where: to_value(&args.where_)? })`);
-            lines.push(`            .await`);
+            lines.push(`            .delete(&DeleteArgs {`);
+            lines.push(`                r#where: to_value(&args.where_)?,`);
+            lines.push(`                include: args.include.clone(),`);
+            lines.push(`                select: args.select.as_ref().map(|s| serde_json::json!(s)),`);
+            lines.push(`            })`);
+            lines.push(`            .await?;`);
+            lines.push(`        row.map(deserialize_row).transpose()`);
             lines.push(`    }`);
             lines.push(``);
             lines.push(`    pub async fn delete_many(&self, args: &${name}FindUniqueArgs) -> Result<u64> {`);
@@ -1301,6 +1330,29 @@ impl SqlBuilder {
             lines.push(`                create: to_map(&args.create)?,`);
             lines.push(`                update: serde_json::to_value(&args.update)?,`);
             lines.push(`            })`);
+            lines.push(`            .await?;`);
+            lines.push(`        deserialize_row(row)`);
+            lines.push(`    }`);
+            lines.push(``);
+            lines.push(`    pub async fn upsert_with_projections(`);
+            lines.push(`        &self,`);
+            lines.push(`        args: &${name}UpsertArgs,`);
+            lines.push(`        include: Option<&serde_json::Value>,`);
+            lines.push(`        select: Option<&[String]>,`);
+            lines.push(`    ) -> Result<${name}> {`);
+            lines.push(`        let select_val = select.map(|s| serde_json::json!(s));`);
+            lines.push(`        let row = self`);
+            lines.push(`            .db`);
+            lines.push(`            .table("${model.name}")`);
+            lines.push(`            .upsert_with_projections(`);
+            lines.push(`                &UpsertArgs {`);
+            lines.push(`                    r#where: to_value(&args.where_)?,`);
+            lines.push(`                    create: to_map(&args.create)?,`);
+            lines.push(`                    update: serde_json::to_value(&args.update)?,`);
+            lines.push(`                },`);
+            lines.push(`                include,`);
+            lines.push(`                select_val.as_ref(),`);
+            lines.push(`            )`);
             lines.push(`            .await?;`);
             lines.push(`        deserialize_row(row)`);
             lines.push(`    }`);

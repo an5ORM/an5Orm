@@ -465,12 +465,15 @@ view WidgetLabel {
   assertIncludes(rustClient, 'self.db.adapter().view("WidgetLabel")');
   assertEq((rustClient.match(/pub async fn aggregate\(/g) || []).length, 2, 'both table and view get aggregate()');
   assertEq((rustClient.match(/pub async fn create\(/g) || []).length, 1, 'only the table gets create()');
+  assertEq((rustClient.match(/pub async fn create_with_projections\(/g) || []).length, 1, 'only the table gets create_with_projections()');
   assertEq((rustClient.match(/pub async fn create_many\(/g) || []).length, 1, 'only the table gets create_many()');
+  assertEq((rustClient.match(/pub async fn create_many_skip_duplicates\(/g) || []).length, 1, 'only the table gets create_many_skip_duplicates()');
   assertEq((rustClient.match(/pub async fn update\(/g) || []).length, 1, 'only the table gets update()');
   assertEq((rustClient.match(/pub async fn update_many\(/g) || []).length, 1, 'only the table gets update_many()');
   assertEq((rustClient.match(/pub async fn delete\(/g) || []).length, 1, 'only the table gets delete()');
   assertEq((rustClient.match(/pub async fn delete_many\(/g) || []).length, 1, 'only the table gets delete_many()');
   assertEq((rustClient.match(/pub async fn upsert\(/g) || []).length, 1, 'only the table gets upsert()');
+  assertEq((rustClient.match(/pub async fn upsert_with_projections\(/g) || []).length, 1, 'only the table gets upsert_with_projections()');
   const rustModels = fs.readFileSync(path.join(rustDir, 'src', 'models.rs'), 'utf8');
   assert.ok(!rustModels.includes('pub struct WidgetLabelCreateInput'));
   assert.ok(!rustModels.includes('pub struct WidgetLabelUpdateInput'));
@@ -733,11 +736,17 @@ model Post {
 
   const client = fs.readFileSync(path.join(outDir, 'src', 'client.rs'), 'utf8');
   assertIncludes(client, 'relation_map: relations');
+  assertIncludes(client, 'DeleteArgs, DeleteManyArgs');
   assertIncludes(client, 'pub async fn aggregate(&self, args: &AuthorAggregateArgs)');
+  assertIncludes(client, 'pub async fn create_with_projections(');
   assertIncludes(client, 'pub async fn create_many(&self, data: &[AuthorCreateInput])');
+  assertIncludes(client, 'pub async fn create_many_skip_duplicates(&self, data: &[AuthorCreateInput]) -> Result<u64>');
   assertIncludes(client, 'pub async fn update_many(&self, args: &AuthorUpdateArgs)');
+  assertIncludes(client, 'pub async fn delete(&self, args: &AuthorFindUniqueArgs) -> Result<Option<Author>>');
+  assertIncludes(client, '.delete(&DeleteArgs {');
   assertIncludes(client, 'pub async fn delete_many(&self, args: &AuthorFindUniqueArgs)');
   assertIncludes(client, 'pub async fn upsert(&self, args: &AuthorUpsertArgs)');
+  assertIncludes(client, 'pub async fn upsert_with_projections(');
   assertIncludes(client, 'pub async fn group_by(&self, args: &AuthorGroupByArgs)');
 });
 
