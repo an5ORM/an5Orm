@@ -911,7 +911,7 @@ class ModelClient<T : Any>(
     /** One row per group built through a typed [An5Orm.GroupByBuilder]. */
     fun groupBy(builder: An5Orm.GroupByBuilder): List<Row> = delegate.groupBy(builder.build())
 
-    /** Indexes non-null relational vector rows into the attached external vector store in batches. */
+    /** Indexes non-null relational vector rows (plus optional BM25 [textField]) into the attached external vector store in batches. */
     fun indexVectors(
         vectorField: String = "embedding",
         filter: Where? = null,
@@ -919,18 +919,24 @@ class ModelClient<T : Any>(
         batchSize: Int = 200,
         collection: String? = null,
         namespace: String? = null,
-    ): Int = delegate.indexVectors(vectorField, filter, take, batchSize, collection, namespace)
+        textField: String? = null,
+    ): Int = delegate.indexVectors(vectorField, filter, take, batchSize, collection, namespace, textField)
 
-    /** The rows nearest [vector]. */
+    /** The rows nearest [vector] or matching [text] (BM25 / hybrid via NBase). */
     fun vectorSearch(
-        vector: DoubleArray,
+        vector: DoubleArray? = null,
         take: Int = 10,
         filter: Where? = null,
         vectorField: String = "embedding",
         metric: DistanceMetric = DistanceMetric.COSINE,
         collection: String? = null,
         namespace: String? = null,
-    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace).map(read)
+        text: String? = null,
+        alpha: Double? = null,
+        rrfK: Int? = null,
+        rerank: Boolean? = null,
+        includeText: Boolean? = null,
+    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace, text, alpha, rrfK, rerank, includeText).map(read)
 }
 
 /**
@@ -979,16 +985,21 @@ class ViewClient<T : Any>(
     /** One row per group built through a typed [An5Orm.GroupByBuilder]. */
     fun groupBy(builder: An5Orm.GroupByBuilder): List<Row> = delegate.groupBy(builder.build())
 
-    /** The rows nearest [vector]. */
+    /** The rows nearest [vector] or matching [text] (BM25 / hybrid via NBase). */
     fun vectorSearch(
-        vector: DoubleArray,
+        vector: DoubleArray? = null,
         take: Int = 10,
         filter: Where? = null,
         vectorField: String = "embedding",
         metric: DistanceMetric = DistanceMetric.COSINE,
         collection: String? = null,
         namespace: String? = null,
-    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace).map(read)
+        text: String? = null,
+        alpha: Double? = null,
+        rrfK: Int? = null,
+        rerank: Boolean? = null,
+        includeText: Boolean? = null,
+    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace, text, alpha, rrfK, rerank, includeText).map(read)
 }
 
 /**

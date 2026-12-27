@@ -1070,7 +1070,7 @@ public struct ModelClient<T> {
     /// One row per group from a typed \`GroupByBuilder\`.
     public func groupBy(_ builder: An5Orm.GroupByBuilder) throws -> [Row] { try table.groupBy(builder.build()) }
 
-    /// Indexes non-null relational vector rows into the attached external vector store in batches.
+    /// Indexes non-null relational vector rows (plus optional BM25 \`textField\`) into the attached external vector store in batches.
     @discardableResult
     public func indexVectors(
         vectorField: String = "embedding",
@@ -1078,7 +1078,8 @@ public struct ModelClient<T> {
         take: Int? = nil,
         batchSize: Int = 200,
         collection: String? = nil,
-        namespace: String? = nil
+        namespace: String? = nil,
+        textField: String? = nil
     ) throws -> Int {
         try table.indexVectors(
             vectorField: vectorField,
@@ -1086,19 +1087,25 @@ public struct ModelClient<T> {
             take: take,
             batchSize: batchSize,
             collection: collection,
-            namespace: namespace
+            namespace: namespace,
+            textField: textField
         )
     }
 
-    /// The rows nearest a vector.
+    /// The rows nearest a vector or matching BM25/hybrid text via NBase.
     public func vectorSearch(
-        _ vector: [Double],
+        _ vector: [Double]? = nil,
         take: Int = 10,
         filter: Where? = nil,
         vectorField: String = "embedding",
         metric: DistanceMetric = .cosine,
         collection: String? = nil,
-        namespace: String? = nil
+        namespace: String? = nil,
+        text: String? = nil,
+        alpha: Double? = nil,
+        rrfK: Int? = nil,
+        rerank: Bool? = nil,
+        includeText: Bool? = nil
     ) throws -> [T] {
         try table.vectorSearch(
             vector,
@@ -1107,7 +1114,12 @@ public struct ModelClient<T> {
             vectorField: vectorField,
             metric: metric,
             collection: collection,
-            namespace: namespace
+            namespace: namespace,
+            text: text,
+            alpha: alpha,
+            rrfK: rrfK,
+            rerank: rerank,
+            includeText: includeText
         ).map { read($0) }
     }
 }
@@ -1161,15 +1173,20 @@ public struct ViewModelClient<T> {
     /// One row per group from a typed \`GroupByBuilder\`.
     public func groupBy(_ builder: An5Orm.GroupByBuilder) throws -> [Row] { try client.groupBy(builder.build()) }
 
-    /// The rows nearest a vector.
+    /// The rows nearest a vector or matching BM25/hybrid text via NBase.
     public func vectorSearch(
-        _ vector: [Double],
+        _ vector: [Double]? = nil,
         take: Int = 10,
         filter: Where? = nil,
         vectorField: String = "embedding",
         metric: DistanceMetric = .cosine,
         collection: String? = nil,
-        namespace: String? = nil
+        namespace: String? = nil,
+        text: String? = nil,
+        alpha: Double? = nil,
+        rrfK: Int? = nil,
+        rerank: Bool? = nil,
+        includeText: Bool? = nil
     ) throws -> [T] {
         try client.vectorSearch(
             vector,
@@ -1178,7 +1195,12 @@ public struct ViewModelClient<T> {
             vectorField: vectorField,
             metric: metric,
             collection: collection,
-            namespace: namespace
+            namespace: namespace,
+            text: text,
+            alpha: alpha,
+            rrfK: rrfK,
+            rerank: rerank,
+            includeText: includeText
         ).map { read($0) }
     }
 }

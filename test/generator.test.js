@@ -373,6 +373,7 @@ testIf(hasAn5Client, 'an5Client/rust crate exists with models and client builder
   assertIncludes(modelsContent, 'UserUpdateArgs');
   assertIncludes(modelsContent, 'UserUpsertArgs');
   assertIncludes(modelsContent, 'UserVectorSearchArgs');
+  assertIncludes(modelsContent, 'UserHybridVectorSearchArgs');
 
   // Typed, executing handles replace the old SQL-only builders.
   const clientContent = fs.readFileSync(path.join(rustDir, 'src', 'client.rs'), 'utf8');
@@ -383,6 +384,8 @@ testIf(hasAn5Client, 'an5Client/rust crate exists with models and client builder
   assertIncludes(clientContent, 'pub struct UserTable');
   assertIncludes(clientContent, 'pub async fn find_many(&self, args: &UserFindManyArgs)');
   assertIncludes(clientContent, 'pub async fn vector_search(&self, args: &UserVectorSearchArgs)');
+  assertIncludes(clientContent, 'pub async fn vector_search_hybrid(&self, args: &UserHybridVectorSearchArgs)');
+  assertIncludes(clientContent, 'pub async fn index_vectors_with_text(&self, args: &IndexVectorsArgs, text_field: Option<&str>)');
   assertIncludes(clientContent, 'pub async fn aggregate(&self, args: &UserAggregateArgs)');
   assertIncludes(clientContent, 'pub async fn create(&self, data: &UserCreateInput)');
   assertIncludes(clientContent, 'pub async fn create_with_projections(');

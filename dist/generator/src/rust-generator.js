@@ -684,6 +684,34 @@ impl<T> Default for RelationFilter<T> {
             s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
             s.push(`    pub namespace: Option<String>,`);
             s.push(`}\n`);
+            s.push(`/// ORM-style args for ${name}.vector_search_hybrid() (BM25 text + dense RRF).`);
+            s.push(`#[derive(Debug, Clone, Default, Serialize, Deserialize)]`);
+            s.push(`pub struct ${name}HybridVectorSearchArgs {`);
+            s.push(`    #[serde(default)]`);
+            s.push(`    pub vector: Vec<f32>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub text: Option<String>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub take: Option<i64>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub where_: Option<${name}WhereInput>,`);
+            s.push(`    #[serde(default)]`);
+            s.push(`    pub vector_field: String,`);
+            s.push(`    #[serde(default)]`);
+            s.push(`    pub distance_metric: String,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub collection: Option<String>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub namespace: Option<String>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub alpha: Option<f64>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub rrf_k: Option<usize>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub rerank: Option<bool>,`);
+            s.push(`    #[serde(default, skip_serializing_if = "Option::is_none")]`);
+            s.push(`    pub include_text: Option<bool>,`);
+            s.push(`}\n`);
             // UpdateArgs / UpsertArgs carry the typed inputs alongside the where clause.
             if (!model.isView) {
                 s.push(`/// ORM-style args for ${name}.update() / update_many().`);
@@ -907,7 +935,7 @@ impl<T> Default for RelationFilter<T> {
             'RelationDef',
             'RowMap',
             'TableClient',
-            ...(hasModels ? ['VectorSearchArgs'] : []),
+            ...(hasModels ? ['HybridVectorSearchArgs', 'VectorSearchArgs'] : []),
             'VectorStoreProvider',
             ...(hasViews ? ['ViewClient'] : []),
         ].join(', ');
@@ -1211,11 +1239,41 @@ impl SqlBuilder {
         lines.push(`            Ok((deserialize_row(row)?, distance))`);
         lines.push(`        }).collect()`);
         lines.push(`    }`);
+        lines.push(``);
+        lines.push(`    /// BM25 text or hybrid vector+text search via NBase, each carrying a \`distance\`.`);
+        lines.push(`    pub async fn vector_search_hybrid(&self, args: &${name}HybridVectorSearchArgs) -> Result<Vec<(${name}, f64)>> {`);
+        lines.push(`        let rows = ${reader}`);
+        lines.push(`            .vector_search_hybrid(&HybridVectorSearchArgs {`);
+        lines.push(`                vector: if args.vector.is_empty() { None } else { Some(args.vector.iter().map(|v| *v as f64).collect()) },`);
+        lines.push(`                text: args.text.clone(),`);
+        lines.push(`                take: args.take.unwrap_or(0),`);
+        lines.push(`                r#where: to_value(&args.where_)?,`);
+        lines.push(`                vector_field: args.vector_field.clone(),`);
+        lines.push(`                distance_metric: args.distance_metric.clone(),`);
+        lines.push(`                collection: args.collection.clone(),`);
+        lines.push(`                namespace: args.namespace.clone(),`);
+        lines.push(`                alpha: args.alpha,`);
+        lines.push(`                rrf_k: args.rrf_k,`);
+        lines.push(`                rerank: args.rerank,`);
+        lines.push(`                include_text: args.include_text,`);
+        lines.push(`            })`);
+        lines.push(`            .await?;`);
+        lines.push(`        rows.into_iter().map(|row| {`);
+        lines.push(`            let distance = row.get("distance").and_then(serde_json::Value::as_f64)`);
+        lines.push(`                .ok_or("vector search returned no distance")?;`);
+        lines.push(`            Ok((deserialize_row(row)?, distance))`);
+        lines.push(`        }).collect()`);
+        lines.push(`    }`);
         if (!model.isView) {
             lines.push(``);
             lines.push(`    /// Indexes non-null relational vectors into the attached external vector store.`);
             lines.push(`    pub async fn index_vectors(&self, args: &IndexVectorsArgs) -> Result<usize> {`);
             lines.push(`        self.db.table("${name}").index_vectors(args).await`);
+            lines.push(`    }`);
+            lines.push(``);
+            lines.push(`    /// Indexes relational vectors along with a BM25 \`text_field\` into NBase.`);
+            lines.push(`    pub async fn index_vectors_with_text(&self, args: &IndexVectorsArgs, text_field: Option<&str>) -> Result<usize> {`);
+            lines.push(`        self.db.table("${name}").index_vectors_with_text(args, text_field).await`);
             lines.push(`    }`);
         }
         lines.push(``);
