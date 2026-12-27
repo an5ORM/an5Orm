@@ -1580,6 +1580,19 @@ public final class ModelClient<T> {
     return one(table.delete(where));
   }
 
+  /**
+   * Deletes the matching rows and returns the first match with {@code query} options ({@code
+   * include}/{@code select}) resolved before deletion.
+   */
+  public T delete(Map<String, Object> where, An5Query query) throws SQLException {
+    return one(table.delete(where, query));
+  }
+
+  /** Deletes the row matching {@code query.where} with {@code include}/{@code select} resolved first. */
+  public T delete(An5Query query) throws SQLException {
+    return one(table.delete(query));
+  }
+
   /** Deletes every row in the table. */
   public int deleteMany() throws SQLException {
     return deleteMany(null);
@@ -1593,6 +1606,12 @@ public final class ModelClient<T> {
   /** Updates the matching row when it exists, creates it otherwise. */
   public T upsert(Map<String, Object> where, T create, T update) throws SQLException {
     return one(table.upsert(where, toValues.apply(create), toValues.apply(update)));
+  }
+
+  /** Updates the matching row when it exists, creates it otherwise, applying {@code query} options. */
+  public T upsert(Map<String, Object> where, T create, T update, An5Query query)
+      throws SQLException {
+    return one(table.upsert(where, toValues.apply(create), toValues.apply(update), query));
   }
 
   /** One row of aggregate values, keyed \`_count\`, \`_sum_<field>\` and so on. */

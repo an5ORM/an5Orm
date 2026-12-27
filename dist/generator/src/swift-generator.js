@@ -1041,6 +1041,10 @@ public struct ModelClient<T> {
     @discardableResult
     public func delete(filter: Where) throws -> T? { try table.delete(filter: filter).map { read($0) } }
 
+    /// Deletes the matching rows and returns the first match with \`query\` options resolved first.
+    @discardableResult
+    public func delete(filter: Where, query: Query) throws -> T? { try table.delete(filter: filter, query: query).map { read($0) } }
+
     /// Deletes every matching row, or the whole table when \`filter\` is \`nil\`.
     @discardableResult
     public func deleteMany(filter: Where? = nil) throws -> Int { try table.deleteMany(filter: filter) }
@@ -1049,6 +1053,12 @@ public struct ModelClient<T> {
     @discardableResult
     public func upsert(filter: Where, create: T, update: T) throws -> T {
         read(try table.upsert(filter: filter, create: write(create), update: write(update)))
+    }
+
+    /// Updates the matching row when it exists, creates it otherwise, applying \`query\` options.
+    @discardableResult
+    public func upsert(filter: Where, create: T, update: T, query: Query) throws -> T {
+        read(try table.upsert(filter: filter, create: write(create), update: write(update), query: query))
     }
 
     /// One row of aggregate values, keyed \`_count\`, \`_sum_<field>\` and so on.

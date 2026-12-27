@@ -885,12 +885,20 @@ class ModelClient<T : Any>(
     /** Deletes the matching rows and returns the one that was there first. */
     fun delete(filter: Where): T? = delegate.delete(filter)?.let(read)
 
+    /** Deletes the matching rows and returns the first match with [block] options resolved first. */
+    fun delete(filter: Where, block: QueryBuilder.() -> Unit): T? =
+        delegate.delete(filter, block)?.let(read)
+
     /** Deletes every matching row, or the whole table when [filter] is \`null\`. */
     fun deleteMany(filter: Where? = null): Int = delegate.deleteMany(filter)
 
     /** Updates the matching row when it exists, creates it otherwise. */
     fun upsert(filter: Where, create: T, update: T): T =
         delegate.upsert(filter, write(create), write(update)).let(read)
+
+    /** Updates the matching row when it exists, creates it otherwise, applying [block] options. */
+    fun upsert(filter: Where, create: T, update: T, block: QueryBuilder.() -> Unit): T =
+        delegate.upsert(filter, write(create), write(update), block).let(read)
 
     /** One row of aggregate values, keyed \`_count\`, \`_sum_<field>\` and so on. */
     fun aggregate(block: AggregateBuilder.() -> Unit): Row = delegate.aggregate(block)

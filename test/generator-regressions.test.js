@@ -1250,6 +1250,45 @@ model Item {
   assertIncludes(dbSwift, 'if bare.lowercased() == "/:memory:" || bare.lowercased() == ":memory:"');
 });
 
+test('JavaGenerator, KotlinGenerator, and SwiftGenerator emit delete and upsert projection overloads', async () => {
+  const models = await parse('jvm-swift-projections', `
+model User {
+  id     TEXT    @id
+  email  TEXT
+  orders Order[]
+  @@map("users")
+}
+
+model Order {
+  id     TEXT   @id
+  userId TEXT
+  user   User   @relation(fields: [userId], references: [id])
+  @@map("orders")
+}
+`, 'sqlite');
+
+  const javaDir = path.join(tmpRoot, 'proj-java');
+  const kotlinDir = path.join(tmpRoot, 'proj-kotlin');
+  const swiftDir = path.join(tmpRoot, 'proj-swift');
+
+  new JavaGenerator(javaDir).generate(models);
+  new KotlinGenerator(kotlinDir).generate(models);
+  new SwiftGenerator(swiftDir).generate(models);
+
+  const javaModelClient = fs.readFileSync(path.join(javaDir, 'ModelClient.java'), 'utf8');
+  assertIncludes(javaModelClient, 'public T delete(Map<String, Object> where, An5Query query)');
+  assertIncludes(javaModelClient, 'public T delete(An5Query query)');
+  assertIncludes(javaModelClient, 'public T upsert(Map<String, Object> where, T create, T update, An5Query query)');
+
+  const kotlinDb = fs.readFileSync(path.join(kotlinDir, 'An5Db.kt'), 'utf8');
+  assertIncludes(kotlinDb, 'fun delete(filter: Where, block: QueryBuilder.() -> Unit): T?');
+  assertIncludes(kotlinDb, 'fun upsert(filter: Where, create: T, update: T, block: QueryBuilder.() -> Unit): T');
+
+  const swiftDb = fs.readFileSync(path.join(swiftDir, 'Sources', 'An5Client', 'An5Db.swift'), 'utf8');
+  assertIncludes(swiftDb, 'public func delete(filter: Where, query: Query) throws -> T?');
+  assertIncludes(swiftDb, 'public func upsert(filter: Where, create: T, update: T, query: Query) throws -> T');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()
