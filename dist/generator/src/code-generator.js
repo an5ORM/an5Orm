@@ -51,7 +51,38 @@ export namespace An5 {
 
 export interface TableClient<T, WhereInput = any, _Select = any, Include = any, CreateInput = any, UpdateInput = any, FindManyArgs = any, FindFirstArgs = any, FindUniqueArgs = any, CreateArgs = any, UpdateArgs = any, UpsertArgs = any, DeleteArgs = any, AggregateArgs = any, GroupByArgs = any> {
   findMany(args?: FindManyArgs): Promise<T[]>;
-  vectorSearch(args: { vector: number[]; take?: number; where?: WhereInput; include?: Include; vectorField?: string; distanceMetric?: 'cosine' | 'euclidean' | 'dot'; }): Promise<(T & { distance: number })[]>;
+  vectorSearch(args: {
+    vector?: number[];
+    text?: string;
+    take?: number;
+    where?: WhereInput;
+    include?: Include;
+    vectorField?: string;
+    distanceMetric?: 'cosine' | 'euclidean' | 'dot';
+    vectorElementType?: 'float32' | 'float16' | 'uint8';
+    vectorStrategy?: 'auto' | 'sqlite-vec' | 'udf' | 'sql' | 'memory';
+    collection?: string;
+    namespace?: string;
+    efSearch?: number;
+    maxDistance?: number;
+    includeText?: boolean;
+    rerank?: boolean;
+    rerankingMethod?: string;
+    rerankLambda?: number;
+    rerankWeights?: Record<string, number>;
+    alpha?: number;
+    rrfK?: number;
+  }): Promise<(T & { distance: number })[]>;
+  indexVectors(args?: {
+    vectorField?: string;
+    textField?: string;
+    where?: WhereInput;
+    take?: number;
+    batchSize?: number;
+    collection?: string;
+    namespace?: string;
+    upsert?: boolean;
+  }): Promise<{ indexed: number }>;
   findFirst(args?: FindFirstArgs): Promise<T | null>;
   findUnique(args?: FindUniqueArgs): Promise<T | null>;
   count(args?: { where?: WhereInput; }): Promise<number>;
@@ -74,7 +105,28 @@ export interface TableClient<T, WhereInput = any, _Select = any, Include = any, 
  */
 export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, FindManyArgs = any, FindFirstArgs = any, FindUniqueArgs = any, AggregateArgs = any, GroupByArgs = any> {
   findMany(args?: FindManyArgs): Promise<T[]>;
-  vectorSearch(args: { vector: number[]; take?: number; where?: WhereInput; include?: Include; vectorField?: string; distanceMetric?: 'cosine' | 'euclidean' | 'dot'; }): Promise<(T & { distance: number })[]>;
+  vectorSearch(args: {
+    vector?: number[];
+    text?: string;
+    take?: number;
+    where?: WhereInput;
+    include?: Include;
+    vectorField?: string;
+    distanceMetric?: 'cosine' | 'euclidean' | 'dot';
+    vectorElementType?: 'float32' | 'float16' | 'uint8';
+    vectorStrategy?: 'auto' | 'sqlite-vec' | 'udf' | 'sql' | 'memory';
+    collection?: string;
+    namespace?: string;
+    efSearch?: number;
+    maxDistance?: number;
+    includeText?: boolean;
+    rerank?: boolean;
+    rerankingMethod?: string;
+    rerankLambda?: number;
+    rerankWeights?: Record<string, number>;
+    alpha?: number;
+    rrfK?: number;
+  }): Promise<(T & { distance: number })[]>;
   findFirst(args?: FindFirstArgs): Promise<T | null>;
   findUnique(args?: FindUniqueArgs): Promise<T | null>;
   count(args?: { where?: WhereInput; }): Promise<number>;
@@ -221,7 +273,7 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
             content += `  export type ${model.name}GroupByArgs = ${model.name}Types.${model.name}GroupByArgs;\n`;
         }
         content += `}\n`;
-        content += `\nexport class An5Client {\n  $connect(): Promise<void> { return Promise.resolve(); }\n  $disconnect(): Promise<void> { return Promise.resolve(); }\n  $transaction<R>(fn: (tx: An5Client) => Promise<R>, options?: { timeout?: number }): Promise<R>;\n  $transaction<R>(list: Promise<R>[]): Promise<R[]>;\n  $transaction(fn: any, _options?: any): Promise<any> { return typeof fn === 'function' ? fn(this) : Promise.all(fn); }\n  $begin(): Promise<An5Client> { return Promise.resolve(this); }\n  $commit(): Promise<void> { return Promise.resolve(); }\n  $rollback(): Promise<void> { return Promise.resolve(); }\n  $queryRaw<T = any>(_queryParts: TemplateStringsArray | string, ..._values: any[]): Promise<T> { return Promise.resolve([] as any); }\n  $queryRawUnsafe<R = any>(_query: string, ..._values: any[]): Promise<R> { return Promise.resolve([] as any); }\n  $executeRaw<_T = any>(_queryParts: TemplateStringsArray | string, ..._values: any[]): Promise<any> { return Promise.resolve(0 as any); }\n  $executeRawUnsafe(_query: string, ..._values: any[]): Promise<number> { return Promise.resolve(0); }\n`;
+        content += `\nexport class An5Client {\n  $connect(): Promise<void> { return Promise.resolve(); }\n  $disconnect(): Promise<void> { return Promise.resolve(); }\n  $transaction<R>(fn: (tx: An5Client) => Promise<R>, options?: { timeout?: number }): Promise<R>;\n  $transaction<R>(list: Promise<R>[]): Promise<R[]>;\n  $transaction(fn: any, _options?: any): Promise<any> { return typeof fn === 'function' ? fn(this) : Promise.all(fn); }\n  $begin(): Promise<An5Client> { return Promise.resolve(this); }\n  $commit(): Promise<void> { return Promise.resolve(); }\n  $rollback(): Promise<void> { return Promise.resolve(); }\n  $queryRaw<T = any>(_queryParts: TemplateStringsArray | string, ..._values: any[]): Promise<T> { return Promise.resolve([] as any); }\n  $queryRawUnsafe<R = any>(_query: string, ..._values: any[]): Promise<R> { return Promise.resolve([] as any); }\n  $executeRaw<_T = any>(_queryParts: TemplateStringsArray | string, ..._values: any[]): Promise<any> { return Promise.resolve(0 as any); }\n  $executeRawUnsafe(_query: string, ..._values: any[]): Promise<number> { return Promise.resolve(0); }\n  $vectorHealth(): Promise<{ ok: boolean; provider?: string; endpoint?: string; error?: string; [key: string]: any }> { return Promise.resolve({ ok: false, error: 'No vector store configured.' }); }\n`;
         const addedProps = new Set();
         for (const model of models) {
             const props = this.getAllPropertyVariations(model.name);

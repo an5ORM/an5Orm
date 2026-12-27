@@ -67,4 +67,3 @@ export declare function resolveSqliteSnapshot(connectionString: string, snapshot
  * optionally taking a pre-restore safety snapshot and clearing stale `-wal`/`-shm`/`-journal` sidecars.
  */
 export declare function restoreSqliteSnapshot(connectionString: string, options?: SqliteRestoreOptions): SqliteRestoreResult;
-//# sourceMappingURL=sqlite-snapshot.d.ts.map

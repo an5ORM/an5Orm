@@ -469,7 +469,14 @@ export class PythonGenerator {
     content += '    def execute_raw(self, sql: str, *params) -> int:\n';
     content += '        return self.adapter.execute_raw(sql, *params)\n\n';
     content += '    def transaction(self, fn: Callable) -> Any:\n';
-    content += '        return self.adapter.transaction(fn)\n';
+    content += '        return self.adapter.transaction(fn)\n\n';
+    content += '    @property\n';
+    content += '    def vector_store_only(self) -> bool:\n';
+    content += '        return self.adapter.vector_store_only\n\n';
+    content += '    def vector_store(self) -> Any:\n';
+    content += '        return self.adapter.vector_store()\n\n';
+    content += '    def vector_health(self) -> Dict[str, Any]:\n';
+    content += '        return self.adapter.vector_health()\n';
 
     fs.writeFileSync(path.join(outputDir, 'an5_client.py'), content);
   }

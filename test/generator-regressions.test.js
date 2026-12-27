@@ -1298,6 +1298,85 @@ model Order {
   assertIncludes(swiftDb, 'public func upsert(filter: Where, create: T, update: T, query: Query) throws -> T');
 });
 
+test('all 6 adapter-aligned and TS generators emit external VectorStore parity', async () => {
+  const models = await parse('vector-parity', `
+model Document {
+  id        TEXT @id
+  title     TEXT
+  embedding VECTOR(3)?
+  @@map("documents")
+}
+
+view ActiveDocument {
+  id        TEXT @id
+  title     TEXT
+  embedding VECTOR(3)?
+  @@sql("SELECT id, title, embedding FROM documents")
+  @@map("active_documents")
+}
+`, 'sqlite');
+
+  const tsDir = path.join(tmpRoot, 'vec-ts');
+  const pyDir = path.join(tmpRoot, 'vec-py');
+  const rustDir = path.join(tmpRoot, 'vec-rust');
+  const javaDir = path.join(tmpRoot, 'vec-java');
+  const kotlinDir = path.join(tmpRoot, 'vec-kotlin');
+  const swiftDir = path.join(tmpRoot, 'vec-swift');
+
+  new CodeGenerator(tsDir).generate(models);
+  new PythonGenerator(path.join(pyDir, 'an5_metadata.py')).generate(models);
+  new RustGenerator(rustDir).generate(models);
+  new JavaGenerator(javaDir).generate(models);
+  new KotlinGenerator(kotlinDir).generate(models);
+  new SwiftGenerator(swiftDir).generate(models);
+
+  const tsBase = fs.readFileSync(path.join(tsDir, 'base.ts'), 'utf8');
+  const tsIndex = fs.readFileSync(path.join(tsDir, 'index.ts'), 'utf8');
+  assertIncludes(tsBase, 'collection?: string;');
+  assertIncludes(tsBase, 'namespace?: string;');
+  assertIncludes(tsBase, 'indexVectors(args?:');
+  assertIncludes(tsIndex, '$vectorHealth()');
+
+  const pyClient = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
+  assertIncludes(pyClient, 'def vector_store_only(self) -> bool:');
+  assertIncludes(pyClient, 'def vector_health(self) -> Dict[str, Any]:');
+
+  const rustModels = fs.readFileSync(path.join(rustDir, 'src', 'models.rs'), 'utf8');
+  const rustClient = fs.readFileSync(path.join(rustDir, 'src', 'client.rs'), 'utf8');
+  assertIncludes(rustModels, 'pub collection: Option<String>');
+  assertIncludes(rustModels, 'pub namespace: Option<String>');
+  assertIncludes(rustClient, 'pub fn connect_vector(');
+  assertIncludes(rustClient, 'pub fn from_vector_store(');
+  assertIncludes(rustClient, 'pub fn with_vector_store(');
+  assertIncludes(rustClient, 'pub async fn vector_health(');
+  assertIncludes(rustClient, '.vector_search_with_scope(');
+  assertIncludes(rustClient, 'pub async fn index_vectors(&self, args: &IndexVectorsArgs)');
+
+  const javaModel = fs.readFileSync(path.join(javaDir, 'ModelClient.java'), 'utf8');
+  const javaView = fs.readFileSync(path.join(javaDir, 'ViewClient.java'), 'utf8');
+  const javaDb = fs.readFileSync(path.join(javaDir, 'An5DbContext.java'), 'utf8');
+  assertIncludes(javaModel, 'public int indexVectors(');
+  assertIncludes(javaModel, 'String collection,\n      String namespace)');
+  assertIncludes(javaView, 'String collection,\n      String namespace)');
+  assert(!javaView.includes('indexVectors('), 'Java ViewClient must stay read-only without indexVectors');
+  assertIncludes(javaDb, 'public static An5DbContext createVector(');
+  assertIncludes(javaDb, 'public An5DbContext withVectorStore(');
+  assertIncludes(javaDb, 'public Map<String, Object> vectorHealth()');
+
+  const kotlinDb = fs.readFileSync(path.join(kotlinDir, 'An5Db.kt'), 'utf8');
+  assertIncludes(kotlinDb, 'fun indexVectors(');
+  assertIncludes(kotlinDb, 'collection: String? = null,\n        namespace: String? = null');
+  assertIncludes(kotlinDb, 'fun withVectorStore(');
+  assertIncludes(kotlinDb, 'fun vectorHealth()');
+
+  const swiftDb = fs.readFileSync(path.join(swiftDir, 'Sources', 'An5Client', 'An5Db.swift'), 'utf8');
+  assertIncludes(swiftDb, 'public func indexVectors(');
+  assertIncludes(swiftDb, 'collection: String? = nil,\n        namespace: String? = nil');
+  assertIncludes(swiftDb, 'HttpVectorStoreClient.isVectorConnectionString(connectionString)');
+  assertIncludes(swiftDb, 'public func withVectorStore(');
+  assertIncludes(swiftDb, 'public func vectorHealth()');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

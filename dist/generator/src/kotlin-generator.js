@@ -813,6 +813,7 @@ import an5.adapters.QueryBuilder
 import an5.adapters.Row
 import an5.adapters.TableClient
 import an5.adapters.Where
+import an5.adapters.vector.VectorStoreProvider
 import an5.adapters.andOf
 import an5.adapters.contains
 import an5.adapters.eq
@@ -910,6 +911,16 @@ class ModelClient<T : Any>(
     /** One row per group built through a typed [An5Orm.GroupByBuilder]. */
     fun groupBy(builder: An5Orm.GroupByBuilder): List<Row> = delegate.groupBy(builder.build())
 
+    /** Indexes non-null relational vector rows into the attached external vector store in batches. */
+    fun indexVectors(
+        vectorField: String = "embedding",
+        filter: Where? = null,
+        take: Int? = null,
+        batchSize: Int = 200,
+        collection: String? = null,
+        namespace: String? = null,
+    ): Int = delegate.indexVectors(vectorField, filter, take, batchSize, collection, namespace)
+
     /** The rows nearest [vector]. */
     fun vectorSearch(
         vector: DoubleArray,
@@ -917,7 +928,9 @@ class ModelClient<T : Any>(
         filter: Where? = null,
         vectorField: String = "embedding",
         metric: DistanceMetric = DistanceMetric.COSINE,
-    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric).map(read)
+        collection: String? = null,
+        namespace: String? = null,
+    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace).map(read)
 }
 
 /**
@@ -973,7 +986,9 @@ class ViewClient<T : Any>(
         filter: Where? = null,
         vectorField: String = "embedding",
         metric: DistanceMetric = DistanceMetric.COSINE,
-    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric).map(read)
+        collection: String? = null,
+        namespace: String? = null,
+    ): List<T> = delegate.vectorSearch(vector, take, filter, vectorField, metric, collection, namespace).map(read)
 }
 
 /**
@@ -992,6 +1007,12 @@ class An5Db internal constructor(private val an5: An5) : AutoCloseable {
 
     /** Opens a client, registering this schema with the runtime. */
     constructor(connectionString: String) : this(open(connectionString))
+
+    /** Opens a vector-only client from a pre-configured [VectorStoreProvider]. */
+    constructor(
+        store: VectorStoreProvider,
+        connectionString: String = store.getEndpoint(),
+    ) : this(openVector(store, connectionString))
 
 `;
         const seen = new Set();
@@ -1043,12 +1064,32 @@ class An5Db internal constructor(private val an5: An5) : AutoCloseable {
     /** The runtime underneath, for anything the typed clients do not cover. */
     fun adapter(): An5 = an5
 
+    /** The attached external vector store provider, if any. */
+    val vectorStore: VectorStoreProvider? get() = an5.vectorStore
+
+    /** True when configured with a vector-only connection string and no SQL engine. */
+    val isVectorStoreOnly: Boolean get() = an5.isVectorStoreOnly
+
+    /** Attaches or replaces the external vector store for sidecar search and indexing. */
+    fun setVectorStore(store: VectorStoreProvider?) = an5.setVectorStore(store)
+
+    /** Attaches or replaces the external vector store and returns this client. */
+    fun withVectorStore(store: VectorStoreProvider?): An5Db = apply { an5.setVectorStore(store) }
+
+    /** Checks health of the attached external vector store. */
+    fun vectorHealth(): Map<String, Any?> = an5.vectorHealth()
+
     override fun close() = an5.close()
 
     companion object {
         private fun open(connectionString: String): An5 {
             An5Metadata.register()
             return An5(connectionString)
+        }
+
+        private fun openVector(store: VectorStoreProvider, connectionString: String): An5 {
+            An5Metadata.register()
+            return An5(store, connectionString)
         }
     }
 }

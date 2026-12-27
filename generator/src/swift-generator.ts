@@ -1132,15 +1132,45 @@ public struct ModelClient<T> {
     /// One row per group from a typed \`GroupByBuilder\`.
     public func groupBy(_ builder: An5Orm.GroupByBuilder) throws -> [Row] { try table.groupBy(builder.build()) }
 
+    /// Indexes non-null relational vector rows into the attached external vector store in batches.
+    @discardableResult
+    public func indexVectors(
+        vectorField: String = "embedding",
+        filter: Where? = nil,
+        take: Int? = nil,
+        batchSize: Int = 200,
+        collection: String? = nil,
+        namespace: String? = nil
+    ) throws -> Int {
+        try table.indexVectors(
+            vectorField: vectorField,
+            filter: filter,
+            take: take,
+            batchSize: batchSize,
+            collection: collection,
+            namespace: namespace
+        )
+    }
+
     /// The rows nearest a vector.
     public func vectorSearch(
         _ vector: [Double],
         take: Int = 10,
         filter: Where? = nil,
         vectorField: String = "embedding",
-        metric: DistanceMetric = .cosine
+        metric: DistanceMetric = .cosine,
+        collection: String? = nil,
+        namespace: String? = nil
     ) throws -> [T] {
-        try table.vectorSearch(vector, take: take, filter: filter, vectorField: vectorField, metric: metric).map { read($0) }
+        try table.vectorSearch(
+            vector,
+            take: take,
+            filter: filter,
+            vectorField: vectorField,
+            metric: metric,
+            collection: collection,
+            namespace: namespace
+        ).map { read($0) }
     }
 }
 
@@ -1199,9 +1229,19 @@ public struct ViewModelClient<T> {
         take: Int = 10,
         filter: Where? = nil,
         vectorField: String = "embedding",
-        metric: DistanceMetric = .cosine
+        metric: DistanceMetric = .cosine,
+        collection: String? = nil,
+        namespace: String? = nil
     ) throws -> [T] {
-        try client.vectorSearch(vector, take: take, filter: filter, vectorField: vectorField, metric: metric).map { read($0) }
+        try client.vectorSearch(
+            vector,
+            take: take,
+            filter: filter,
+            vectorField: vectorField,
+            metric: metric,
+            collection: collection,
+            namespace: namespace
+        ).map { read($0) }
     }
 }
 
@@ -1222,10 +1262,32 @@ ${Array.from(unique.values())
 
     /// Opens a database from a connection string, registering this schema with the runtime.
     public convenience init(connectionString: String) throws {
+        if HttpVectorStoreClient.isVectorConnectionString(connectionString) {
+            try self.init(vectorConnectionString: connectionString)
+            return
+        }
         let driver = try SQLiteDriver(path: An5Db.path(connectionString))
         self.init(adapter: An5Adapter(driver: driver,
                                           connectionString: connectionString,
                                           metadata: An5Metadata.metadata))
+    }
+
+    /// Opens a vector-only client from an external vector DB connection string.
+    public convenience init(
+        vectorConnectionString: String,
+        transport: VectorHttpTransport? = nil
+    ) throws {
+        let adapter = try An5Adapter(
+            vectorConnectionString: vectorConnectionString,
+            metadata: An5Metadata.metadata,
+            transport: transport
+        )
+        self.init(adapter: adapter)
+    }
+
+    /// Opens a vector-only client from a pre-configured \`HttpVectorStoreClient\`.
+    public convenience init(vectorStore: HttpVectorStoreClient) {
+        self.init(adapter: An5Adapter(vectorStore: vectorStore, metadata: An5Metadata.metadata))
     }
 
     /// Opens an in-memory or on-disk database, registering this schema with the runtime.
@@ -1259,6 +1321,26 @@ ${Array.from(unique.values())
 
     /// The dialect the connection string points at.
     public var dialect: Dialect { an5.dialect }
+
+    /// True when configured in vector-only mode without a relational SQL engine.
+    public var isVectorStoreOnly: Bool { an5.vectorStoreOnly }
+
+    /// Attaches or replaces the external vector store provider for sidecar search and indexing.
+    public func setVectorStore(_ store: HttpVectorStoreClient?) {
+        an5.setVectorStore(store)
+    }
+
+    /// Attaches or replaces the external vector store provider and returns this client.
+    @discardableResult
+    public func withVectorStore(_ store: HttpVectorStoreClient?) -> An5Db {
+        an5.setVectorStore(store)
+        return self
+    }
+
+    /// Checks health of the attached external vector store.
+    public func vectorHealth() -> [String: Any] {
+        an5.vectorHealth()
+    }
 
     /// Runs a query and returns its rows keyed by column label.
     public func query(_ sql: String, _ parameters: [Any?] = []) throws -> [Row] {
