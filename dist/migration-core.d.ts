@@ -35,6 +35,8 @@ export interface DbColumn {
     columnName: string;
     dataType: string;
     columnType?: string;
+    udtName?: string | null;
+    formattedType?: string | null;
     provider?: Provider;
     maxLength?: number;
     precision?: number;

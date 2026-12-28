@@ -264,6 +264,8 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
       SELECT
         c.column_name AS "columnName",
         c.data_type AS "dataType",
+        c.udt_name AS "udtName",
+        pg_catalog.format_type(a.atttypid, a.atttypmod) AS "formattedType",
         c.character_maximum_length AS "maxLength",
         c.numeric_precision AS "precision",
         c.numeric_scale AS "scale",
@@ -281,7 +283,7 @@ async function introspectTable(tableName: string): Promise<DbColumn[]> {
       FROM information_schema.columns c
       JOIN pg_namespace n ON n.nspname = c.table_schema
       JOIN pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name
-      JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = c.column_name
+      JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
       LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
       WHERE ${schemaPredicate} AND c.table_name = @p_0
       ORDER BY c.ordinal_position
@@ -700,6 +702,7 @@ async function introspectTableArtifacts(tableName: string): Promise<TableArtifac
       JOIN pg_class idx ON idx.oid = pi.indexrelid
       WHERE ${schemaPredicate}
         AND tbl.relname = @p_0
+        AND pi.indisvalid
         AND NOT pi.indisprimary
         AND NOT EXISTS (
           SELECT 1 FROM pg_constraint con

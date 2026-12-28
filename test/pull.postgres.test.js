@@ -76,6 +76,10 @@ test('postgresTypeForColumn maps standard, parameterized, and extension PostgreS
     'VECTOR(384)',
   );
   assert.equal(
+    postgresTypeForColumn({ dataType: 'USER-DEFINED', udtName: 'vector', formattedType: '"pg_ext".vector(384)' }),
+    'VECTOR(384)',
+  );
+  assert.equal(
     postgresTypeForColumn({ dataType: 'USER-DEFINED', udtName: 'geography', formattedType: 'geography' }),
     'GEOGRAPHY',
   );

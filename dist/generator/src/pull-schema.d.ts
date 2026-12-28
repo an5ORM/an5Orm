@@ -33,6 +33,12 @@ export declare function sqlServerTypeForColumn(col: PulledColumn): string;
  */
 export declare function sqliteTypeForColumn(col: Pick<PulledColumn, 'dataType'>): string;
 /**
+ * Resolves PostgreSQL `USER-DEFINED` / extension column types (`pgvector`
+ * `VECTOR(n)`, `GEOMETRY`, `GEOGRAPHY`) from `pg_catalog.format_type` and
+ * `udt_name`, stripping any schema qualifier such as `extensions.`.
+ */
+export declare function postgresUserDefinedType(col: Pick<PulledColumn, 'dataType' | 'udtName' | 'formattedType'>): string | null;
+/**
  * The schema type of an introspected PostgreSQL column.
  *
  * Maps `information_schema.columns` / `pg_catalog.format_type` descriptors to

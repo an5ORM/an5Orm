@@ -132,6 +132,38 @@ const POSTGRES_TYPE_ALIASES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Resolves PostgreSQL `USER-DEFINED` / extension column types (`pgvector`
+ * `VECTOR(n)`, `GEOMETRY`, `GEOGRAPHY`) from `pg_catalog.format_type` and
+ * `udt_name`, stripping any schema qualifier such as `extensions.`.
+ */
+export function postgresUserDefinedType(
+  col: Pick<PulledColumn, 'dataType' | 'udtName' | 'formattedType'>,
+): string | null {
+  const dt = (col.dataType || '').trim().toLowerCase();
+  const udt = (col.udtName || '').trim().toLowerCase();
+  const formatted = (col.formattedType || '').trim();
+  if (dt !== 'user-defined' && udt !== 'vector' && udt !== 'geometry' && udt !== 'geography') {
+    return null;
+  }
+  const normalizedFormatted = formatted
+    .replace(/^(?:(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)\.)+/, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\(\s*/g, '(')
+    .replace(/\s*\)/g, ')')
+    .replace(/\s*,\s*/g, ',');
+  const formattedBase = normalizedFormatted.replace(/\(.*\)$/, '').trim();
+  if (formattedBase && Object.prototype.hasOwnProperty.call(PROVIDER_FIELD_TYPES.postgres, formattedBase)) {
+    return normalizedFormatted;
+  }
+  const udtUpper = udt.toUpperCase();
+  if (udtUpper && Object.prototype.hasOwnProperty.call(PROVIDER_FIELD_TYPES.postgres, udtUpper)) {
+    return udtUpper;
+  }
+  return null;
+}
+
+/**
  * The schema type of an introspected PostgreSQL column.
  *
  * Maps `information_schema.columns` / `pg_catalog.format_type` descriptors to
@@ -141,27 +173,11 @@ const POSTGRES_TYPE_ALIASES: Readonly<Record<string, string>> = {
 export function postgresTypeForColumn(
   col: Pick<PulledColumn, 'dataType' | 'maxLength' | 'precision' | 'scale' | 'datetimePrecision' | 'udtName' | 'formattedType'>,
 ): string {
+  const userDefined = postgresUserDefinedType(col);
+  if (userDefined) return userDefined;
+
   const dt = (col.dataType || '').trim().toLowerCase();
   const udt = (col.udtName || '').trim().toLowerCase();
-  const formatted = (col.formattedType || '').trim();
-
-  if (dt === 'user-defined' || udt === 'vector' || udt === 'geometry' || udt === 'geography') {
-    const normalizedFormatted = formatted
-      .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*\.)+/, '')
-      .toUpperCase()
-      .replace(/\s+/g, ' ')
-      .replace(/\(\s*/g, '(')
-      .replace(/\s*\)/g, ')')
-      .replace(/\s*,\s*/g, ',');
-    const formattedBase = normalizedFormatted.replace(/\(.*\)$/, '').trim();
-    if (formattedBase && Object.prototype.hasOwnProperty.call(PROVIDER_FIELD_TYPES.postgres, formattedBase)) {
-      return normalizedFormatted;
-    }
-    const udtUpper = udt.toUpperCase();
-    if (udtUpper && Object.prototype.hasOwnProperty.call(PROVIDER_FIELD_TYPES.postgres, udtUpper)) {
-      return udtUpper;
-    }
-  }
 
   if (dt === 'character varying' || dt === 'varchar') {
     return col.maxLength != null && col.maxLength > 0 ? `VARCHAR(${col.maxLength})` : 'VARCHAR';

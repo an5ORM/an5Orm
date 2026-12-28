@@ -16,6 +16,7 @@ import {
   unknownFieldTypeMessage,
 } from './generator/src/field-types';
 import { defaultClause, dialectFor, normalizeViewSql, splitQualifiedParts, viewSqlBody } from './generator/src/dialect';
+import { postgresUserDefinedType } from './generator/src/pull-schema';
 import { orderViewsByDependency } from './generator/src/view-order';
 
 export interface SchemaField {
@@ -57,6 +58,8 @@ export interface DbColumn {
   columnName: string;
   dataType: string;
   columnType?: string;
+  udtName?: string | null;
+  formattedType?: string | null;
   provider?: Provider;
   maxLength?: number;
   precision?: number;
@@ -303,6 +306,8 @@ export function formatDbColumnSqlType(column: DbColumn, provider: Provider = col
       .replace(/\s*,\s*/g, ',');
   }
   if (provider === 'postgres') {
+    const userDefined = postgresUserDefinedType(column);
+    if (userDefined) return normalizePostgresType(userDefined);
     const base = normalizePostgresType(rawType);
     if ((base === 'VARCHAR' || base === 'CHAR') && typeof column.maxLength === 'number') {
       return `${base}(${column.maxLength})`;
@@ -366,8 +371,23 @@ export function formatDbColumnSqlType(column: DbColumn, provider: Provider = col
 
 function normalizePostgresType(rawType: string): string {
   return rawType
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\(\s*/g, '(')
+    .replace(/\s*\)/g, ')')
+    .replace(/\s*,\s*/g, ',')
     .replace(/^CHARACTER VARYING(?=\s|\(|$)/, 'VARCHAR')
     .replace(/^CHARACTER(?=\s|\(|$)/, 'CHAR')
+    .replace(/^BPCHAR(?=\s|\(|$)/, 'CHAR')
+    .replace(/^DECIMAL(?=\s|\(|$)/, 'NUMERIC')
+    .replace(/^INT4(?=\s|\(|$)/, 'INTEGER')
+    .replace(/^INT(?=\s|\(|$)/, 'INTEGER')
+    .replace(/^INT8(?=\s|\(|$)/, 'BIGINT')
+    .replace(/^INT2(?=\s|\(|$)/, 'SMALLINT')
+    .replace(/^FLOAT4(?=\s|\(|$)/, 'REAL')
+    .replace(/^FLOAT8(?=\s|\(|$)/, 'DOUBLE PRECISION')
+    .replace(/^BOOL(?=\s|\(|$)/, 'BOOLEAN')
     .replace(/^TIMESTAMP WITH TIME ZONE(?=\s|\(|$)/, 'TIMESTAMPTZ')
     .replace(/^TIMESTAMP WITHOUT TIME ZONE(?=\s|\(|$)/, 'TIMESTAMP')
     .replace(/^TIME WITH TIME ZONE(?=\s|\(|$)/, 'TIMETZ')

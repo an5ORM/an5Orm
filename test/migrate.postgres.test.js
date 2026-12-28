@@ -355,3 +355,74 @@ test('PostgreSQL migrations preserve dotted schema and table names across parsin
   assert.match(downSql, /DROP INDEX "my\.schema"\."ix_dotted_events_code"/);
   assert.match(downSql, /DROP TABLE "my\.schema"\."events\.v2"/);
 });
+
+test('PostgreSQL pgvector, extension types, and type synonyms do not trigger false-positive ALTER_COLUMN diffs', () => {
+  const fs = require('node:fs');
+  const migrateSource = fs.readFileSync(path.join(__dirname, '..', 'migrate.ts'), 'utf8');
+  assert.match(migrateSource, /c\.udt_name AS "udtName"/);
+  assert.match(migrateSource, /pg_catalog\.format_type\(a\.atttypid, a\.atttypmod\) AS "formattedType"/);
+  assert.match(migrateSource, /NOT a\.attisdropped/);
+  assert.match(migrateSource, /AND pi\.indisvalid/);
+
+  assert.equal(
+    formatDbColumnSqlType(
+      { columnName: 'embedding', dataType: 'USER-DEFINED', udtName: 'vector', formattedType: 'extensions.vector(1536)', provider: 'postgres' },
+      'postgres',
+    ),
+    'VECTOR(1536)',
+  );
+  assert.equal(
+    formatDbColumnSqlType(
+      { columnName: 'shape', dataType: 'USER-DEFINED', udtName: 'geometry', formattedType: '"pg_ext".geometry', provider: 'postgres' },
+      'postgres',
+    ),
+    'GEOMETRY',
+  );
+
+  const schema = parseSchemaText(`
+    model DocumentChunk {
+      id        INT4         @id @default(autoincrement())
+      embedding VECTOR( 1536 )
+      bigSeq    INT8
+      smallSeq  INT2
+      price     DECIMAL(10, 2)
+      active    BOOL
+    }
+  `, 'postgres');
+
+  const colOps = [];
+  generateColumnDiff(
+    schema[0],
+    [
+      { columnName: 'id', dataType: 'integer', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'postgres' },
+      { columnName: 'embedding', dataType: 'USER-DEFINED', udtName: 'vector', formattedType: 'extensions.vector(1536)', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'bigSeq', dataType: 'bigint', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'smallSeq', dataType: 'smallint', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'price', dataType: 'numeric', precision: 10, scale: 2, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'active', dataType: 'boolean', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+    ],
+    colOps,
+    'postgres',
+  );
+  assert.equal(colOps.length, 0);
+
+  const resizeOps = [];
+  generateColumnDiff(
+    schema[0],
+    [
+      { columnName: 'id', dataType: 'integer', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'postgres' },
+      { columnName: 'embedding', dataType: 'USER-DEFINED', udtName: 'vector', formattedType: 'vector(768)', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'bigSeq', dataType: 'bigint', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'smallSeq', dataType: 'smallint', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'price', dataType: 'numeric', precision: 10, scale: 2, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+      { columnName: 'active', dataType: 'boolean', isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+    ],
+    resizeOps,
+    'postgres',
+  );
+  assert.equal(resizeOps.length, 1);
+  assert.equal(resizeOps[0].type, 'ALTER_COLUMN');
+  assert.equal(resizeOps[0].column, 'embedding');
+  assert.equal(resizeOps[0].previousSqlType, 'VECTOR(768)');
+  assert.match(resizeOps[0].sql, /ALTER COLUMN "embedding" TYPE VECTOR\( 1536 \)/);
+});
