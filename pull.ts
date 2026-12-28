@@ -53,6 +53,45 @@ function legacyBlockName(objectName: string): string {
   return objectName.charAt(0).toUpperCase() + objectName.slice(1).replace(/s$/, "");
 }
 
+type CatalogIndexGroup = {
+  isUnique: boolean;
+  isPrimaryKey: boolean;
+  columns: string[];
+  includeColumns?: string[];
+  filter?: string;
+};
+
+interface CatalogIndexRow {
+  indexName: string;
+  isUnique: number | boolean;
+  isPrimaryKey: number | boolean;
+  columnName: string;
+  isIncludedColumn?: number | boolean | null;
+  filterDefinition?: string | null;
+}
+
+function accumulateCatalogIndexRows(
+  indexGroups: Record<string, CatalogIndexGroup>,
+  rows: readonly CatalogIndexRow[],
+): void {
+  for (const idx of rows) {
+    if (!indexGroups[idx.indexName]) {
+      indexGroups[idx.indexName] = {
+        isUnique: idx.isUnique === 1 || idx.isUnique === true,
+        isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
+        columns: [],
+        ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
+      };
+    }
+    if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
+      indexGroups[idx.indexName].includeColumns ??= [];
+      indexGroups[idx.indexName].includeColumns!.push(idx.columnName);
+    } else {
+      indexGroups[idx.indexName].columns.push(idx.columnName);
+    }
+  }
+}
+
 async function pull() {
   const provider = providerFromConfig(config, process.env);
   refuseUnsupportedPullProvider(provider, "db:pull");
@@ -323,13 +362,7 @@ async function pull() {
             `, mssqlObjectName);
 
     // Get indexes
-    const indexGroups: Record<string, {
-      isUnique: boolean;
-      isPrimaryKey: boolean;
-      columns: string[];
-      includeColumns?: string[];
-      filter?: string;
-    }> = {};
+    const indexGroups: Record<string, CatalogIndexGroup> = {};
     if (isSqlite) {
       const pragmaIndexes = await db.$queryRawUnsafe<{ name: string; unique: number; origin: string }>(
         `PRAGMA index_list(${sqliteDialect.quoteTable(tableName)})`
@@ -352,38 +385,30 @@ async function pull() {
         }
       }
     } else if (isPostgres) {
-      const indexes = await db.$queryRawUnsafe<any>(`
+      const indexes = await db.$queryRawUnsafe<CatalogIndexRow>(`
         SELECT
           COALESCE(con.conname, idx.relname) AS "indexName",
           pi.indisunique AS "isUnique",
           pi.indisprimary AS "isPrimaryKey",
           a.attname AS "columnName",
-          k.ord AS "keyOrdinal"
+          k.ord AS "keyOrdinal",
+          (pi.indnkeyatts > 0 AND k.ord > pi.indnkeyatts) AS "isIncludedColumn",
+          pg_get_expr(pi.indpred, pi.indrelid) AS "filterDefinition"
         FROM pg_class tbl
         JOIN pg_namespace n ON n.oid = tbl.relnamespace
         JOIN pg_index pi ON pi.indrelid = tbl.oid
         JOIN pg_class idx ON idx.oid = pi.indexrelid
         LEFT JOIN pg_constraint con ON con.conindid = idx.oid AND con.contype = 'u'
         JOIN LATERAL unnest(pi.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
-          ON k.ord <= CASE WHEN pi.indnkeyatts > 0 THEN pi.indnkeyatts ELSE array_length(pi.indkey::int2[], 1) END
+          ON k.attnum > 0
         JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = k.attnum
         WHERE n.nspname = @p_0
           AND tbl.relname = @p_1
           AND pi.indisvalid
-          AND k.attnum > 0
         ORDER BY COALESCE(con.conname, idx.relname), k.ord
       `, schemaName, tableName);
 
-      for (const idx of indexes) {
-        if (!indexGroups[idx.indexName]) {
-          indexGroups[idx.indexName] = {
-            isUnique: idx.isUnique === 1 || idx.isUnique === true,
-            isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-            columns: [],
-          };
-        }
-        indexGroups[idx.indexName].columns.push(idx.columnName);
-      }
+      accumulateCatalogIndexRows(indexGroups, indexes);
     } else if (isMysql) {
       const indexes = await db.$queryRawUnsafe<any>(`
         SELECT
@@ -410,7 +435,7 @@ async function pull() {
         indexGroups[idx.indexName].columns.push(idx.columnName);
       }
     } else {
-      const indexes = await db.$queryRawUnsafe<any>(`
+      const indexes = await db.$queryRawUnsafe<CatalogIndexRow>(`
         SELECT
             i.name AS indexName,
             i.is_unique AS isUnique,
@@ -426,22 +451,7 @@ async function pull() {
         ORDER BY i.name, ic.is_included_column, ic.key_ordinal, ic.index_column_id
       `, mssqlObjectName);
 
-      for (const idx of indexes) {
-        if (!indexGroups[idx.indexName]) {
-          indexGroups[idx.indexName] = {
-            isUnique: idx.isUnique === 1 || idx.isUnique === true,
-            isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-            columns: [],
-            ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
-          };
-        }
-        if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
-          indexGroups[idx.indexName].includeColumns ??= [];
-          indexGroups[idx.indexName].includeColumns!.push(idx.columnName);
-        } else {
-          indexGroups[idx.indexName].columns.push(idx.columnName);
-        }
-      }
+      accumulateCatalogIndexRows(indexGroups, indexes);
     }
 
     const uniqueColumns = new Map<string, string>();

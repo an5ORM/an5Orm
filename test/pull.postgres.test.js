@@ -11,6 +11,7 @@ const distRoot = path.join(__dirname, '..', 'dist');
 const pullScript = path.join(distRoot, 'pull.js');
 const migrateScript = path.join(distRoot, 'migrate.js');
 const {
+  buildIndexDirectiveLine,
   buildViewBlock,
   columnTypeForProvider,
   defaultAttributeForColumn,
@@ -20,6 +21,7 @@ const {
   stripPostgresTypeCast,
 } = require(path.join(distRoot, 'generator', 'src', 'pull-schema.js'));
 const { SchemaParser } = require(path.join(distRoot, 'generator', 'src', 'parser.js'));
+const { dialectFor } = require(path.join(distRoot, 'generator', 'src', 'dialect.js'));
 const { parseSchemaText } = require(path.join(distRoot, 'migration-core.js'));
 const { An5Adapter } = require('@an5/adapters');
 
@@ -213,6 +215,54 @@ test('buildViewBlock omits default PostgreSQL schema and preserves non-default s
   assert.equal(parsedReporting.tableName, 'reporting.audits');
 });
 
+test('PostgreSQL db:pull preserves covered/partial index predicates with escaped double quotes and unescapes them cleanly', () => {
+  const pullSource = fs.readFileSync(path.join(__dirname, '..', 'pull.ts'), 'utf8');
+  assert.match(pullSource, /\(pi\.indnkeyatts > 0 AND k\.ord > pi\.indnkeyatts\) AS "isIncludedColumn"/);
+  assert.match(pullSource, /pg_get_expr\(pi\.indpred, pi\.indrelid\) AS "filterDefinition"/);
+
+  const directive = buildIndexDirectiveLine({
+    name: 'ix_widgets_status_covered',
+    columns: ['status'],
+    includeColumns: ['name', 'price'],
+    filter: '(active AND ("externalId" IS NOT NULL))',
+    safeTable: 'widgets',
+    safeIndexIdent: 'status',
+    supportsNamedConstraints: true,
+  });
+  assert.equal(
+    directive,
+    '@@index([status], map: "ix_widgets_status_covered", include: [name, price], filter: "(active AND (\\"externalId\\" IS NOT NULL))")',
+  );
+
+  const [parsed] = parseSchemaText(`
+    model Widget {
+      id         INTEGER      @id @default(autoincrement())
+      externalId UUID
+      status     VARCHAR(32)
+      name       TEXT?
+      price      NUMERIC(10,2)
+      active     BOOLEAN
+      ${directive}
+    }
+  `, 'postgres');
+
+  assert.deepEqual(parsed.indexes[0], {
+    fields: ['status'],
+    name: 'ix_widgets_status_covered',
+    includeFields: ['name', 'price'],
+    filter: '(active AND ("externalId" IS NOT NULL))',
+  });
+
+  const ddl = dialectFor('postgres').createIndex('"ix_widgets_status_covered"', '"widgets"', ['"status"'], {
+    includeFields: ['"name"', '"price"'],
+    filter: parsed.indexes[0].filter,
+  });
+  assert.equal(
+    ddl,
+    'CREATE INDEX "ix_widgets_status_covered" ON "widgets" ("status") INCLUDE ("name", "price") WHERE (active AND ("externalId" IS NOT NULL))',
+  );
+});
+
 maybeLive('db:pull introspects PostgreSQL tables, indexes, defaults, schemas, and views into valid .an5 schemas', async () => {
   const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.toLowerCase();
   const primarySchema = `an5_pull_${suffix}`;
@@ -246,6 +296,9 @@ maybeLive('db:pull introspects PostgreSQL tables, indexes, defaults, schemas, an
     `);
     await setup._executeRaw(
       `CREATE INDEX "IX_widgets_status" ON "${primarySchema}"."widgets" ("status")`,
+    );
+    await setup._executeRaw(
+      `CREATE INDEX "ix_widgets_status_covered" ON "${primarySchema}"."widgets" ("status") INCLUDE ("name") WHERE ("active" = true AND "externalId" IS NOT NULL)`,
     );
     await setup._executeRaw(`
       CREATE VIEW "${primarySchema}"."active_widgets" AS
@@ -290,6 +343,7 @@ maybeLive('db:pull introspects PostgreSQL tables, indexes, defaults, schemas, an
     assert.match(pulled, /payload JSONB\?/);
     assert.match(pulled, /@@unique\(\[name, price\], map: "UQ_widgets_name_price"\)/);
     assert.match(pulled, /@@index\(\[status\]\)/);
+    assert.match(pulled, /@@index\(\[status\], map: "ix_widgets_status_covered", include: \[name\], filter: ".*externalId.*IS NOT NULL.*"\)/);
 
     assert.match(pulled, /model Audit \{/);
     assert.match(pulled, new RegExp(`@@schema\\("${secondarySchema}"\\)`));

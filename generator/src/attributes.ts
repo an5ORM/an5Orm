@@ -172,7 +172,8 @@ export function splitSchemaLines(text: string): string[] {
 export function stringOption(args: string | undefined, key: string): string | undefined {
   if (!args) return undefined;
   const pattern = new RegExp(`\\b${escapeRegExp(key)}\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
-  return pattern.exec(args)?.[1];
+  const raw = pattern.exec(args)?.[1];
+  return raw !== undefined ? raw.replace(/\\(["\\])/g, '$1') : undefined;
 }
 
 /** Reads a named field-list option, e.g. `include: [email, tenantId]`. */

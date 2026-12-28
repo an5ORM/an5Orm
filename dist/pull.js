@@ -45,8 +45,27 @@ function refuseUnsupportedPullProvider(provider, command) {
 function legacyBlockName(objectName) {
     return objectName.charAt(0).toUpperCase() + objectName.slice(1).replace(/s$/, "");
 }
-async function pull() {
+function accumulateCatalogIndexRows(indexGroups, rows) {
     var _a;
+    for (const idx of rows) {
+        if (!indexGroups[idx.indexName]) {
+            indexGroups[idx.indexName] = {
+                isUnique: idx.isUnique === 1 || idx.isUnique === true,
+                isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
+                columns: [],
+                ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
+            };
+        }
+        if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
+            (_a = indexGroups[idx.indexName]).includeColumns ?? (_a.includeColumns = []);
+            indexGroups[idx.indexName].includeColumns.push(idx.columnName);
+        }
+        else {
+            indexGroups[idx.indexName].columns.push(idx.columnName);
+        }
+    }
+}
+async function pull() {
     const provider = (0, config_1.providerFromConfig)(config, process.env);
     refuseUnsupportedPullProvider(provider, "db:pull");
     console.log("🔍 Pulling schema from database...");
@@ -321,31 +340,23 @@ async function pull() {
           pi.indisunique AS "isUnique",
           pi.indisprimary AS "isPrimaryKey",
           a.attname AS "columnName",
-          k.ord AS "keyOrdinal"
+          k.ord AS "keyOrdinal",
+          (pi.indnkeyatts > 0 AND k.ord > pi.indnkeyatts) AS "isIncludedColumn",
+          pg_get_expr(pi.indpred, pi.indrelid) AS "filterDefinition"
         FROM pg_class tbl
         JOIN pg_namespace n ON n.oid = tbl.relnamespace
         JOIN pg_index pi ON pi.indrelid = tbl.oid
         JOIN pg_class idx ON idx.oid = pi.indexrelid
         LEFT JOIN pg_constraint con ON con.conindid = idx.oid AND con.contype = 'u'
         JOIN LATERAL unnest(pi.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
-          ON k.ord <= CASE WHEN pi.indnkeyatts > 0 THEN pi.indnkeyatts ELSE array_length(pi.indkey::int2[], 1) END
+          ON k.attnum > 0
         JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = k.attnum
         WHERE n.nspname = @p_0
           AND tbl.relname = @p_1
           AND pi.indisvalid
-          AND k.attnum > 0
         ORDER BY COALESCE(con.conname, idx.relname), k.ord
       `, schemaName, tableName);
-            for (const idx of indexes) {
-                if (!indexGroups[idx.indexName]) {
-                    indexGroups[idx.indexName] = {
-                        isUnique: idx.isUnique === 1 || idx.isUnique === true,
-                        isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-                        columns: [],
-                    };
-                }
-                indexGroups[idx.indexName].columns.push(idx.columnName);
-            }
+            accumulateCatalogIndexRows(indexGroups, indexes);
         }
         else if (isMysql) {
             const indexes = await db.$queryRawUnsafe(`
@@ -388,23 +399,7 @@ async function pull() {
         WHERE i.object_id = OBJECT_ID(@p_0) AND i.is_hypothetical = 0 AND i.name IS NOT NULL
         ORDER BY i.name, ic.is_included_column, ic.key_ordinal, ic.index_column_id
       `, mssqlObjectName);
-            for (const idx of indexes) {
-                if (!indexGroups[idx.indexName]) {
-                    indexGroups[idx.indexName] = {
-                        isUnique: idx.isUnique === 1 || idx.isUnique === true,
-                        isPrimaryKey: idx.isPrimaryKey === 1 || idx.isPrimaryKey === true,
-                        columns: [],
-                        ...(idx.filterDefinition ? { filter: String(idx.filterDefinition) } : {}),
-                    };
-                }
-                if (idx.isIncludedColumn === 1 || idx.isIncludedColumn === true) {
-                    (_a = indexGroups[idx.indexName]).includeColumns ?? (_a.includeColumns = []);
-                    indexGroups[idx.indexName].includeColumns.push(idx.columnName);
-                }
-                else {
-                    indexGroups[idx.indexName].columns.push(idx.columnName);
-                }
-            }
+            accumulateCatalogIndexRows(indexGroups, indexes);
         }
         const uniqueColumns = new Map();
         const compoundUniques = [];
