@@ -1062,6 +1062,11 @@ impl An5Client {
         self.adapter.vector_health().await
     }
 
+    /// List collections or namespaces reported by the attached external vector store.
+    pub async fn list_vector_collections(&self) -> Result<Vec<String>> {
+        self.adapter.list_vector_collections().await
+    }
+
     /// True when configured in vector-only mode without a relational SQL pool.
     pub fn is_vector_store_only(&self) -> bool {
         self.adapter.is_vector_store_only()

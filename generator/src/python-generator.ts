@@ -478,7 +478,9 @@ export class PythonGenerator {
     content += '    def set_vector_store(self, store: Any) -> None:\n';
     content += '        self.adapter.set_vector_store(store)\n\n';
     content += '    def vector_health(self) -> Dict[str, Any]:\n';
-    content += '        return self.adapter.vector_health()\n';
+    content += '        return self.adapter.vector_health()\n\n';
+    content += '    def list_vector_collections(self) -> List[str]:\n';
+    content += '        return self.adapter.list_vector_collections()\n';
 
     fs.writeFileSync(path.join(outputDir, 'an5_client.py'), content);
   }

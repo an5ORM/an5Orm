@@ -1336,10 +1336,12 @@ view ActiveDocument {
   assertIncludes(tsBase, 'namespace?: string;');
   assertIncludes(tsBase, 'indexVectors(args?:');
   assertIncludes(tsIndex, '$vectorHealth()');
+  assertIncludes(tsIndex, '$listVectorCollections()');
 
   const pyClient = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
   assertIncludes(pyClient, 'def vector_store_only(self) -> bool:');
   assertIncludes(pyClient, 'def vector_health(self) -> Dict[str, Any]:');
+  assertIncludes(pyClient, 'def list_vector_collections(self) -> List[str]:');
 
   const rustModels = fs.readFileSync(path.join(rustDir, 'src', 'models.rs'), 'utf8');
   const rustClient = fs.readFileSync(path.join(rustDir, 'src', 'client.rs'), 'utf8');
@@ -1349,6 +1351,7 @@ view ActiveDocument {
   assertIncludes(rustClient, 'pub fn from_vector_store(');
   assertIncludes(rustClient, 'pub fn with_vector_store(');
   assertIncludes(rustClient, 'pub async fn vector_health(');
+  assertIncludes(rustClient, 'pub async fn list_vector_collections(');
   assertIncludes(rustClient, '.vector_search_with_scope(');
   assertIncludes(rustClient, 'pub async fn index_vectors(&self, args: &IndexVectorsArgs)');
 
@@ -1362,12 +1365,14 @@ view ActiveDocument {
   assertIncludes(javaDb, 'public static An5DbContext createVector(');
   assertIncludes(javaDb, 'public An5DbContext withVectorStore(');
   assertIncludes(javaDb, 'public Map<String, Object> vectorHealth()');
+  assertIncludes(javaDb, 'public List<String> listVectorCollections() throws IOException, InterruptedException');
 
   const kotlinDb = fs.readFileSync(path.join(kotlinDir, 'An5Db.kt'), 'utf8');
   assertIncludes(kotlinDb, 'fun indexVectors(');
   assertIncludes(kotlinDb, 'collection: String? = null,\n        namespace: String? = null');
   assertIncludes(kotlinDb, 'fun withVectorStore(');
   assertIncludes(kotlinDb, 'fun vectorHealth()');
+  assertIncludes(kotlinDb, 'fun listVectorCollections(): List<String>');
 
   const swiftDb = fs.readFileSync(path.join(swiftDir, 'Sources', 'An5Client', 'An5Db.swift'), 'utf8');
   assertIncludes(swiftDb, 'public func indexVectors(');
@@ -1375,19 +1380,26 @@ view ActiveDocument {
   assertIncludes(swiftDb, 'HttpVectorStoreClient.isVectorConnectionString(connectionString)');
   assertIncludes(swiftDb, 'public func withVectorStore(');
   assertIncludes(swiftDb, 'public func vectorHealth()');
+  assertIncludes(swiftDb, 'public func listVectorCollections() throws -> [String]');
 
   const goDir = path.join(tmpRoot, 'vec-go');
   new GolangGenerator(goDir).generate(models);
   const goClient = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
   assertIncludes(goClient, 'func NewAn5DbContextVector(');
   assertIncludes(goClient, 'func (c *TableClient[T]) IndexVectors(');
+  assertIncludes(goClient, 'type VectorCollectionLister interface');
+  assertIncludes(goClient, 'func (c *An5DbContext) ListVectorCollections(ctx context.Context) ([]string, error)');
+  assertIncludes(goClient, 'func (c *NBaseVectorClient) ListVectorCollections(ctx context.Context) ([]string, error)');
   assertIncludes(goClient, 'type NBaseVectorClient struct');
   assertIncludes(goClient, 'SearchHybrid(');
 
   const dotnetDir = path.join(tmpRoot, 'vec-dotnet');
   new DotnetGenerator(dotnetDir).generate(models);
   const dotnetCtx = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
+  assertIncludes(dotnetCtx, 'public interface IVectorCollectionLister');
   assertIncludes(dotnetCtx, 'public sealed class NBaseVectorClient');
+  assertIncludes(dotnetCtx, 'public async Task<List<string>> ListVectorCollectionsAsync(');
+  assertIncludes(dotnetCtx, 'public List<string> ListVectorCollections()');
   assertIncludes(dotnetCtx, 'public int IndexVectors(');
   assertIncludes(dotnetCtx, 'public List<T> VectorSearch(VectorSearchArgs args)');
   assertIncludes(dotnetCtx, 'SearchHybridAsync(');

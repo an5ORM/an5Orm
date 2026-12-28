@@ -1090,6 +1090,9 @@ class An5Db internal constructor(private val an5: An5) : AutoCloseable {
     /** Checks health of the attached external vector store. */
     fun vectorHealth(): Map<String, Any?> = an5.vectorHealth()
 
+    /** Lists collections or namespaces reported by the attached external vector store. */
+    fun listVectorCollections(): List<String> = an5.listVectorCollections()
+
     override fun close() = an5.close()
 
     companion object {

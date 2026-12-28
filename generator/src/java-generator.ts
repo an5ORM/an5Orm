@@ -2044,6 +2044,11 @@ public class An5DbContext implements AutoCloseable {
     return adapter.vectorHealth();
   }
 
+  /** Lists collections or namespaces reported by the attached external vector store. */
+  public List<String> listVectorCollections() throws IOException, InterruptedException {
+    return adapter.listVectorCollections();
+  }
+
   /** The dialect the connection string points at. */
   public an5.adapters.base.Dialect dialect() {
     return adapter.dialect();

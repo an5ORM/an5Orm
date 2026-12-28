@@ -1046,6 +1046,7 @@ func NewAn5DbContextWithConnStr(db *sql.DB, connStr string) *An5DbContext {
         content += `}\n\n`;
         content += `// WithVectorStore attaches an external vector store and returns the context for chaining.\nfunc (c *An5DbContext) WithVectorStore(store VectorStoreProvider) *An5DbContext {\n\tc.SetVectorStore(store)\n\treturn c\n}\n\n`;
         content += `// VectorHealth returns health status from the attached external vector store.\nfunc (c *An5DbContext) VectorHealth(ctx context.Context) (map[string]interface{}, error) {\n\tif c.VectorStore == nil {\n\t\treturn nil, fmt.Errorf("no vector store configured on this client")\n\t}\n\treturn c.VectorStore.Health(ctx)\n}\n\n`;
+        content += `// ListVectorCollections discovers collections or namespaces across the attached external vector store.\nfunc (c *An5DbContext) ListVectorCollections(ctx context.Context) ([]string, error) {\n\tif c.VectorStore == nil {\n\t\treturn []string{}, nil\n\t}\n\tif lister, ok := c.VectorStore.(VectorCollectionLister); ok {\n\t\tcols, err := lister.ListVectorCollections(ctx)\n\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tif len(cols) > 0 {\n\t\t\treturn cols, nil\n\t\t}\n\t}\n\tif nb, ok := c.VectorStore.(*NBaseVectorClient); ok {\n\t\tif col := strings.TrimSpace(nb.collection); col != "" {\n\t\t\treturn []string{col}, nil\n\t\t}\n\t}\n\treturn []string{}, nil\n}\n\n`;
         content += `// ModelTypes maps model names to reflect.Type for reflection-based eager relation hydration.\nvar ModelTypes = map[string]reflect.Type{\n`;
         for (const model of models) {
             content += `\t"${model.name}": reflect.TypeOf(${model.name}{}),\n`;
@@ -4930,6 +4931,11 @@ type HybridVectorStoreProvider interface {
 \tSearchHybrid(ctx context.Context, vector []float64, text string, req *VectorSearchRequest) ([]VectorSearchHit, error)
 }
 
+// VectorCollectionLister is optionally implemented by stores supporting collection discovery.
+type VectorCollectionLister interface {
+\tListVectorCollections(ctx context.Context) ([]string, error)
+}
+
 // DetectVectorProvider returns the vector provider scheme for connStr, or "".
 func DetectVectorProvider(connStr string) string {
 \tlower := strings.ToLower(strings.TrimSpace(connStr))
@@ -5220,6 +5226,43 @@ func (c *NBaseVectorClient) Health(ctx context.Context) (map[string]interface{},
 \tres["ok"] = res["status"] == "ok"
 \tres["provider"] = "nbase"
 \treturn res, nil
+}
+
+// ListCollections returns raw collection metadata from GET /api/collections.
+func (c *NBaseVectorClient) ListCollections(ctx context.Context) (map[string]interface{}, error) {
+\tvar res map[string]interface{}
+\tif err := c.doJSON(ctx, "GET", "/api/collections", nil, &res); err != nil {
+\t\treturn nil, err
+\t}
+\tif res == nil {
+\t\tres = map[string]interface{}{}
+\t}
+\treturn res, nil
+}
+
+// ListVectorCollections extracts normalized collection names from NBase GET /api/collections.
+func (c *NBaseVectorClient) ListVectorCollections(ctx context.Context) ([]string, error) {
+\tres, err := c.ListCollections(ctx)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tarr, _ := res["collections"].([]interface{})
+\tnames := make([]string, 0, len(arr))
+\tfor _, it := range arr {
+\t\tswitch s := it.(type) {
+\t\tcase string:
+\t\t\tif t := strings.TrimSpace(s); t != "" {
+\t\t\t\tnames = append(names, t)
+\t\t\t}
+\t\tcase map[string]interface{}:
+\t\t\tif name, ok := s["name"].(string); ok {
+\t\t\t\tif t := strings.TrimSpace(name); t != "" {
+\t\t\t\t\tnames = append(names, t)
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+\treturn names, nil
 }
 
 func (c *NBaseVectorClient) Upsert(ctx context.Context, records []VectorRecord, collection, namespace string) (int, error) {
