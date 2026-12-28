@@ -15,14 +15,49 @@
  */
 import { Provider } from './field-types';
 
+function splitQualifiedParts(raw: string): string[] {
+  const input = raw.trim();
+  if (!input) return [];
+  const parts: string[] = [];
+  let buf = '';
+  let closing: string | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (closing !== null) {
+      if (ch === closing) {
+        if (input[i + 1] === closing) {
+          buf += closing;
+          i++;
+        } else {
+          closing = null;
+        }
+      } else {
+        buf += ch;
+      }
+    } else if (ch === '[' || ch === '"' || ch === '`') {
+      closing = ch === '[' ? ']' : ch;
+    } else if (ch === '.') {
+      const trimmed = buf.trim();
+      if (trimmed) parts.push(trimmed);
+      buf = '';
+    } else {
+      buf += ch;
+    }
+  }
+  const tail = buf.trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
 /** `schema.table` reduced to the bare object name, e.g. `dbo.widgets`. */
 function objectName(raw: string): string {
-  return raw.replace(/[\[\]"`]/g, '').split('.').filter(Boolean).join('.');
+  const parts = splitQualifiedParts(raw);
+  return parts.length > 0 ? parts.join('.') : raw.replace(/[\[\]"`]/g, '');
 }
 
 /** A possibly schema-qualified name split into parts, unquoting each. */
 function splitQualified(raw: string): { schema: string | undefined; name: string } {
-  const parts = raw.replace(/[\[\]"`]/g, '').split('.').filter(Boolean);
+  const parts = splitQualifiedParts(raw);
   if (parts.length >= 2) {
     return { schema: parts[parts.length - 2], name: parts[parts.length - 1]! };
   }
@@ -226,7 +261,7 @@ function buildViewDefinition(provider: Provider): (raw: string) => string {
         return `SELECT OBJECT_DEFINITION(OBJECT_ID(${sqlLiteral(objectName(raw))})) AS definition FROM sys.views WHERE object_id = OBJECT_ID(${sqlLiteral(objectName(raw))})`;
       case 'postgres':
         return (
-          `SELECT definition FROM pg_views WHERE schemaname = ${schema ? sqlLiteral(schema) : defaultSchema(provider, undefined)} ` +
+          `SELECT definition, schemaname AS "schemaName" FROM pg_views WHERE schemaname = ${schema ? sqlLiteral(schema) : defaultSchema(provider, undefined)} ` +
           `AND viewname = ${sqlLiteral(name)}`
         );
       case 'mysql':

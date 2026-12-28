@@ -79,18 +79,33 @@ async function push() {
   }
 
   let dryRunCount = 0;
-  const result = await applySchema(models, dialect, {
-    query: async (sql) => (await getDb()).$queryRawUnsafe(sql),
-    execute: async (sql) => {
-      if (dryRun) {
-        dryRunCount++;
-        console.log(`[dry-run] ${sql}`);
-        return;
-      }
-      await (await getDb()).$executeRawUnsafe(sql);
-    },
-    log: (message) => console.log(message),
-  }, views);
+  const runApply = (runner: {
+    $queryRawUnsafe(sql: string): Promise<unknown[]>;
+    $executeRawUnsafe(sql: string): Promise<unknown>;
+  }) =>
+    applySchema(
+      models,
+      dialect,
+      {
+        query: async (sql) => runner.$queryRawUnsafe(sql),
+        execute: async (sql) => {
+          if (dryRun) {
+            dryRunCount++;
+            console.log(`[dry-run] ${sql}`);
+            return;
+          }
+          await runner.$executeRawUnsafe(sql);
+        },
+        log: (message) => console.log(message),
+      },
+      views,
+    );
+
+  // PostgreSQL and SQLite execute DDL transactionally, so wrapping live pushes in
+  // one transaction prevents half-applied schemas when a later statement fails.
+  const result = !dryRun && (provider === 'postgres' || provider === 'sqlite')
+    ? await (await getDb()).$transaction((tx) => runApply(tx))
+    : await runApply(await getDb());
 
   if (dryRun) {
     console.log(`✅ Dry-run preview complete (${dryRunCount} statement(s) would be applied).`);

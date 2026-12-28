@@ -462,6 +462,47 @@ maybe('dist/push.js CLI supports --dry-run/--preview, SQLite snapshots, --no-sna
     });
     assert.notEqual(sheets.status, 0);
     assert.match(`${sheets.stdout}\n${sheets.stderr}`, /has nothing to create for Google Sheets/);
+
+    // 7. A failing view inside db:push rolls back earlier table creations atomically on SQLite.
+    const atomicSchemaDir = path.join(workDir, 'atomic_schema');
+    const atomicDbPath = path.join(workDir, 'atomic.db');
+    fs.mkdirSync(atomicSchemaDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, 'an5Orm.config.js'),
+      'module.exports = { schemaDir: "atomic_schema" };\n',
+    );
+    fs.writeFileSync(
+      path.join(atomicSchemaDir, 'Atomic.an5'),
+      [
+        'model AtomicThing {',
+        '  id   INTEGER     @id',
+        '  name VARCHAR(64)',
+        '  @@map("atomic_things")',
+        '}',
+        '',
+        'view BrokenView {',
+        '  id INTEGER',
+        '  @@sql("SELECT FROM")',
+        '  @@map("broken_view")',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const atomicRes = spawnSync(process.execPath, [pushScript, '--no-snapshot'], {
+      cwd: workDir,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: `sqlite:${atomicDbPath}` },
+    });
+    assert.notEqual(atomicRes.status, 0);
+    const atomicCheck = new SQLite(atomicDbPath);
+    try {
+      const remaining = atomicCheck
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'atomic_things'")
+        .all();
+      assert.deepEqual(remaining, []);
+    } finally {
+      atomicCheck.close();
+    }
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

@@ -5,13 +5,55 @@ exports.viewSqlBody = viewSqlBody;
 exports.normalizeViewSql = normalizeViewSql;
 exports.dialectFor = dialectFor;
 exports.defaultClause = defaultClause;
+function splitQualifiedParts(raw) {
+    const input = raw.trim();
+    if (!input)
+        return [];
+    const parts = [];
+    let buf = '';
+    let closing = null;
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (closing !== null) {
+            if (ch === closing) {
+                if (input[i + 1] === closing) {
+                    buf += closing;
+                    i++;
+                }
+                else {
+                    closing = null;
+                }
+            }
+            else {
+                buf += ch;
+            }
+        }
+        else if (ch === '[' || ch === '"' || ch === '`') {
+            closing = ch === '[' ? ']' : ch;
+        }
+        else if (ch === '.') {
+            const trimmed = buf.trim();
+            if (trimmed)
+                parts.push(trimmed);
+            buf = '';
+        }
+        else {
+            buf += ch;
+        }
+    }
+    const tail = buf.trim();
+    if (tail)
+        parts.push(tail);
+    return parts;
+}
 /** `schema.table` reduced to the bare object name, e.g. `dbo.widgets`. */
 function objectName(raw) {
-    return raw.replace(/[\[\]"`]/g, '').split('.').filter(Boolean).join('.');
+    const parts = splitQualifiedParts(raw);
+    return parts.length > 0 ? parts.join('.') : raw.replace(/[\[\]"`]/g, '');
 }
 /** A possibly schema-qualified name split into parts, unquoting each. */
 function splitQualified(raw) {
-    const parts = raw.replace(/[\[\]"`]/g, '').split('.').filter(Boolean);
+    const parts = splitQualifiedParts(raw);
     if (parts.length >= 2) {
         return { schema: parts[parts.length - 2], name: parts[parts.length - 1] };
     }
@@ -113,7 +155,7 @@ function buildViewDefinition(provider) {
             case 'mssql':
                 return `SELECT OBJECT_DEFINITION(OBJECT_ID(${sqlLiteral(objectName(raw))})) AS definition FROM sys.views WHERE object_id = OBJECT_ID(${sqlLiteral(objectName(raw))})`;
             case 'postgres':
-                return (`SELECT definition FROM pg_views WHERE schemaname = ${schema ? sqlLiteral(schema) : defaultSchema(provider, undefined)} ` +
+                return (`SELECT definition, schemaname AS "schemaName" FROM pg_views WHERE schemaname = ${schema ? sqlLiteral(schema) : defaultSchema(provider, undefined)} ` +
                     `AND viewname = ${sqlLiteral(name)}`);
             case 'mysql':
                 return (`SELECT view_definition AS definition, table_schema AS schemaName FROM information_schema.views WHERE table_schema = ` +

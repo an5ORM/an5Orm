@@ -727,3 +727,12 @@ test('applySchema increments tablesAltered only when an existing table actually 
   assert.equal(alterRes.tablesAltered, 1);
   assert.equal(alteredSql.length, 1);
 });
+
+test('Postgres db:push preserves dotted quoted identifiers and projects schemaName for views', () => {
+  const pg = dialectFor('postgres');
+  assert.equal(pg.quoteTable('"my.schema"."events.v2"'), '"my.schema"."events.v2"');
+  assert.equal(pg.quoteTable('"events.v2"'), '"events.v2"');
+  assert.match(pg.tableExists('"my.schema"."events.v2"'), /schemaname = 'my\.schema' AND tablename = 'events\.v2'/);
+  assert.match(pg.columnExists('"my.schema"."events.v2"', 'payload'), /table_schema = 'my\.schema' AND table_name = 'events\.v2'/);
+  assert.match(pg.viewDefinition('analytics.active_users'), /SELECT definition, schemaname AS "schemaName" FROM pg_views WHERE schemaname = 'analytics'/);
+});
