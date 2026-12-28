@@ -910,3 +910,80 @@ test('restoreDataSnapshot emits OVERRIDING SYSTEM VALUE for PostgreSQL GENERATED
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('snapshotDatabaseTables and restoreDataSnapshot preserve quoted dotted PostgreSQL schema and table names', async () => {
+  assert.equal(
+    buildBoundedSelectSql('"my.schema"."events.v2"', 'postgres', 10),
+    'SELECT * FROM "my.schema"."events.v2" LIMIT 11',
+  );
+  assert.equal(
+    buildPagedSelectSql('"my.schema"."events.v2"', 'postgres', 0, 50),
+    'SELECT * FROM "my.schema"."events.v2" LIMIT 50 OFFSET 0',
+  );
+  assert.equal(
+    buildPagedSelectSql('my.schema."events.v2"', 'postgres', 0, 50),
+    'SELECT * FROM "my"."schema"."events.v2" LIMIT 50 OFFSET 0',
+  );
+  assert.equal(
+    buildPagedSelectSql('[my.schema].[events.v2]', 'mssql', 0, 50),
+    'SELECT * FROM [my.schema].[events.v2] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY',
+  );
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-pg-dotted-snapshot-'));
+  try {
+    const queries = [];
+    const dump = await snapshotDatabaseTables({
+      provider: 'postgres',
+      tables: ['"my.schema"."events.v2"', '"MY.SCHEMA"."EVENTS.V2"', '"analytics"."events"', 'analytics.events'],
+      rootDir: workDir,
+      queryRows: async (sql) => {
+        queries.push(sql);
+        if (sql.includes('"my.schema"."events.v2"')) return [{ id: 1, name: 'dotted' }];
+        if (sql.includes('"analytics"."events"')) return [{ id: 2, name: 'analytics' }];
+        return [];
+      },
+    });
+    assert.equal(dump.tableCount, 2);
+    assert.equal(dump.totalRows, 2);
+    assert.ok(queries.some(q => q.startsWith('SELECT * FROM "my.schema"."events.v2" LIMIT 500 OFFSET 0')));
+    assert.ok(queries.some(q => q.startsWith('SELECT * FROM "analytics"."events" LIMIT 500 OFFSET 0')));
+
+    const executed = [];
+    const result = await restoreDataSnapshot({
+      provider: 'postgres',
+      snapshotName: path.basename(dump.fullPath),
+      rootDir: workDir,
+      skipSnapshot: true,
+      yes: true,
+      log: () => undefined,
+      db: {
+        query: async (sql) => {
+          queries.push(sql);
+          if (sql.includes('SELECT current_schema()')) return [{ name: 'public' }];
+          if (sql.includes('pg_constraint')) return [];
+          if (sql.includes(`to_regclass('"my.schema"."events.v2"')`)) {
+            return [{
+              columnName: 'id',
+              identityMode: 'd',
+              sequenceName: '"my.schema"."events.v2_id_seq"',
+              seqStart: 1,
+              seqMin: 1,
+              seqMax: 2147483647,
+            }];
+          }
+          return [];
+        },
+        execute: async (sql) => {
+          executed.push(sql);
+          return 1;
+        },
+      },
+    });
+    assert.equal(result.restoredRows, 2);
+    assert.ok(executed.includes('DELETE FROM "my.schema"."events.v2"'));
+    assert.ok(executed.some(sql => sql.startsWith('INSERT INTO "my.schema"."events.v2" ("id", "name") VALUES')));
+    assert.ok(queries.some(q => q.includes(`SELECT MAX("id")::bigint AS "maxVal"`) && q.includes(`FROM "my.schema"."events.v2"`)));
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

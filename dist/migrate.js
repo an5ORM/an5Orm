@@ -133,7 +133,7 @@ async function verifySqliteForeignKeys(tx, wasForeignKeysEnabled, contextLabel) 
     }
 }
 function qualifiedTableParts(tableName) {
-    const parts = tableName.replace(/["`\[\]]/g, '').split('.').filter(Boolean);
+    const parts = (0, dialect_1.splitQualifiedParts)(tableName);
     if (parts.length > 1) {
         return { schema: parts.slice(0, -1).join('.'), name: parts[parts.length - 1] ?? tableName };
     }
@@ -187,7 +187,7 @@ function parseSchema() {
 // ─── Database Introspection ──────────────────────────────────────────────────
 async function introspectTable(tableName) {
     if (migrationProvider === 'sqlite') {
-        const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+        const bareName = qualifiedTableParts(tableName).name;
         const db = await getDb();
         const tableMeta = await db.$queryRawUnsafe(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = @p_0`, bareName);
         const tableSql = tableMeta[0]?.sql ?? '';
@@ -309,7 +309,7 @@ async function getExistingTables() {
     if (migrationProvider === 'postgres') {
         await getPostgresDefaultSchema();
         const rows = await (await getDb()).$queryRawUnsafe(`
-      SELECT schemaname || '.' || tablename AS name
+      SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) AS name
       FROM pg_tables
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
         AND schemaname NOT LIKE 'pg_toast%'
@@ -357,7 +357,7 @@ async function getExistingViews() {
     if (migrationProvider === 'postgres') {
         await getPostgresDefaultSchema();
         const rows = await (await getDb()).$queryRawUnsafe(`
-      SELECT schemaname || '.' || viewname AS name
+      SELECT quote_ident(schemaname) || '.' || quote_ident(viewname) AS name
       FROM pg_views
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
       ORDER BY schemaname, viewname
@@ -388,7 +388,7 @@ async function getExistingViews() {
 }
 async function introspectViewDefinition(viewName) {
     if (migrationProvider === 'sqlite') {
-        const bareName = viewName.replace(/^\[|\]$|^"|"$/g, '');
+        const bareName = qualifiedTableParts(viewName).name;
         const rows = await (await getDb()).$queryRawUnsafe(`SELECT sql AS definition FROM sqlite_master WHERE type = 'view' AND name = @p_0`, bareName);
         return rows[0]?.definition ?? null;
     }
@@ -562,7 +562,7 @@ function printBatches(title, sql) {
 }
 async function introspectTableArtifacts(tableName) {
     if (migrationProvider === 'sqlite') {
-        const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+        const bareName = qualifiedTableParts(tableName).name;
         const db = await getDb();
         const indexRows = await db.$queryRawUnsafe(`
       SELECT name, sql

@@ -10,7 +10,7 @@ import {
   resolveDefaultSchema,
   type CleanupDatabase,
 } from './cleanup-core';
-import { dialectFor } from './generator/src/dialect';
+import { dialectFor, splitQualifiedParts } from './generator/src/dialect';
 import { PROVIDER_LABELS, Provider } from './generator/src/field-types';
 import { MigrationDestructiveGroup } from './migration-core';
 
@@ -133,12 +133,9 @@ export interface DestructiveConfirmationOptions {
 
 function quoteQualifiedTableName(tableName: string, provider: Provider): string {
   const dialect = dialectFor(provider);
-  const parts = tableName
-    .split('.')
-    .map(part => part.trim())
-    .filter(Boolean);
-  if (parts.length <= 1) {
-    return dialect.quote(parts[0] ?? tableName);
+  const parts = splitQualifiedParts(tableName);
+  if (parts.length === 0) {
+    return dialect.quote(tableName.trim());
   }
   return parts.map(part => dialect.quote(part)).join('.');
 }
@@ -286,7 +283,10 @@ function dedupeTables(tables: readonly string[]): string[] {
   for (const table of tables) {
     const trimmed = table.trim();
     if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
+    const parts = splitQualifiedParts(trimmed);
+    const key = parts.length > 0
+      ? parts.map(part => part.toLowerCase()).join('\0')
+      : trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     uniqueTables.push(trimmed);
@@ -1436,8 +1436,10 @@ async function confirmLogicalRestore(options: {
 }
 
 async function tableHasIdentityColumnMssql(db: DataRestoreDatabase, tableName: string): Promise<boolean> {
+  const quoted = quoteQualifiedTableName(tableName, 'mssql');
+  const lookupName = quoted === `[${tableName}]` ? tableName : quoted;
   const rows = await db.query<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM sys.identity_columns WHERE object_id = OBJECT_ID(${sqlStringLiteral(tableName)})`,
+    `SELECT COUNT(*) AS count FROM sys.identity_columns WHERE object_id = OBJECT_ID(${sqlStringLiteral(lookupName)})`,
   );
   return Number(rows[0]?.count ?? 0) > 0;
 }

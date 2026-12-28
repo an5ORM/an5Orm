@@ -15,6 +15,7 @@ const {
   generateDiff,
   parseMigrationSections,
   parseSchemaText,
+  quoteTableName,
   splitSqlStatements,
   tableIdentityName,
 } = require(path.join(distRoot, 'migration-core.js'));
@@ -308,4 +309,49 @@ test('PostgreSQL rollback handles quoted dotted table names, escaped index quote
       'ALTER TABLE "analytics"."events" ALTER COLUMN "label" DROP NOT NULL',
     ].join(';\n'),
   );
+});
+
+test('PostgreSQL migrations preserve dotted schema and table names across parsing, identity, and rollback', async () => {
+  assert.equal(quoteTableName('"my.schema"."events.v2"', 'postgres'), '"my.schema"."events.v2"');
+  assert.equal(quoteTableName('[my.schema].[events.v2]', 'mssql'), '[my.schema].[events.v2]');
+  assert.equal(tableIdentityName('"my.schema"."events.v2"', 'public'), 'my.schema.events.v2');
+  assert.equal(tableIdentityName('"public"."events.v2"', 'public'), 'events.v2');
+
+  const schema = parseSchemaText(`
+    model DottedEvent {
+      id   INTEGER @id @default(autoincrement())
+      code VARCHAR(32)
+      @@schema("my.schema")
+      @@map("events.v2")
+      @@index([code], map: "ix_dotted_events_code")
+    }
+  `, 'postgres');
+
+  assert.equal(schema[0].tableName, '"my.schema"."events.v2"');
+
+  const createSql = buildCreateTableSql(schema[0], 'postgres');
+  assert.match(createSql, /^CREATE TABLE "my\.schema"\."events\.v2"/);
+
+  const ops = await generateDiff(
+    schema,
+    ['"my.schema"."events.v2"', '"my.schema"."_an5_migrations"', '"other.schema"."legacy.tbl"'],
+    async () => [
+      { columnName: 'id', dataType: 'integer', isNullable: false, isPrimaryKey: true, isIdentity: true, provider: 'postgres' },
+      { columnName: 'code', dataType: 'character varying', maxLength: 32, isNullable: false, isPrimaryKey: false, isIdentity: false, provider: 'postgres' },
+    ],
+    async () => ({ indexes: ['ix_dotted_events_code'], uniqueConstraints: [] }),
+    [],
+    undefined,
+    'postgres',
+    'public',
+    { allowDestructive: true },
+  );
+
+  assert.deepStrictEqual(ops.map((op) => op.type), ['DROP_TABLE']);
+  assert.equal(ops[0].sql, 'DROP TABLE "other.schema"."legacy.tbl"');
+
+  const freshOps = await generateDiff(schema, [], async () => [], undefined, [], undefined, 'postgres', 'public');
+  const downSql = buildDownMigrationSql(freshOps, 'postgres');
+  assert.match(downSql, /DROP INDEX "my\.schema"\."ix_dotted_events_code"/);
+  assert.match(downSql, /DROP TABLE "my\.schema"\."events\.v2"/);
 });

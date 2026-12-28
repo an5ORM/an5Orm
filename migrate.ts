@@ -17,7 +17,7 @@ import { An5Adapter } from '@an5/adapters';
 import { formatIssues, loadConfig, providerFromConfig, resolveConnectionString } from './generator/src/config';
 import { FieldTypeError } from './generator/src/field-types';
 import { Provider } from './generator/src/field-types';
-import { dialectFor } from './generator/src/dialect';
+import { dialectFor, splitQualifiedParts } from './generator/src/dialect';
 import { migrationProviderError } from './provider-support';
 import { snapshotSqliteIfNeeded } from './sqlite-snapshot';
 import { confirmDestructiveMigration, snapshotMigrationTables } from './data-snapshot';
@@ -170,7 +170,7 @@ async function verifySqliteForeignKeys(tx: MigrationTransaction, wasForeignKeysE
 }
 
 function qualifiedTableParts(tableName: string): { schema?: string; name: string } {
-  const parts = tableName.replace(/["`\[\]]/g, '').split('.').filter(Boolean);
+  const parts = splitQualifiedParts(tableName);
   if (parts.length > 1) {
     return { schema: parts.slice(0, -1).join('.'), name: parts[parts.length - 1] ?? tableName };
   }
@@ -230,7 +230,7 @@ function parseSchema(): SchemaModel[] {
 
 async function introspectTable(tableName: string): Promise<DbColumn[]> {
   if (migrationProvider === 'sqlite') {
-    const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+    const bareName = qualifiedTableParts(tableName).name;
     const db = await getDb();
     const tableMeta = await db.$queryRawUnsafe<{ sql: string | null }>(
       `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = @p_0`,
@@ -362,7 +362,7 @@ async function getExistingTables(): Promise<string[]> {
   if (migrationProvider === 'postgres') {
     await getPostgresDefaultSchema();
     const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
-      SELECT schemaname || '.' || tablename AS name
+      SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) AS name
       FROM pg_tables
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
         AND schemaname NOT LIKE 'pg_toast%'
@@ -411,7 +411,7 @@ async function getExistingViews(): Promise<string[]> {
   if (migrationProvider === 'postgres') {
     await getPostgresDefaultSchema();
     const rows = await (await getDb()).$queryRawUnsafe<{ name: string }>(`
-      SELECT schemaname || '.' || viewname AS name
+      SELECT quote_ident(schemaname) || '.' || quote_ident(viewname) AS name
       FROM pg_views
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
       ORDER BY schemaname, viewname
@@ -443,7 +443,7 @@ async function getExistingViews(): Promise<string[]> {
 
 async function introspectViewDefinition(viewName: string): Promise<string | null> {
   if (migrationProvider === 'sqlite') {
-    const bareName = viewName.replace(/^\[|\]$|^"|"$/g, '');
+    const bareName = qualifiedTableParts(viewName).name;
     const rows = await (await getDb()).$queryRawUnsafe<{ definition: string | null }>(
       `SELECT sql AS definition FROM sqlite_master WHERE type = 'view' AND name = @p_0`,
       bareName,
@@ -643,7 +643,7 @@ function printBatches(title: string, sql: string): void {
 
 async function introspectTableArtifacts(tableName: string): Promise<TableArtifacts> {
   if (migrationProvider === 'sqlite') {
-    const bareName = tableName.replace(/^\[|\]$|^"|"$/g, '');
+    const bareName = qualifiedTableParts(tableName).name;
     const db = await getDb();
     const indexRows = await db.$queryRawUnsafe<{ name: string; sql: string | null }>(`
       SELECT name, sql

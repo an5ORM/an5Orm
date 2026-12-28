@@ -335,21 +335,15 @@ function parseMappedIndex(line, directive) {
 }
 function quoteTableName(raw, provider = field_types_1.DEFAULT_PROVIDER) {
     if (provider === 'mssql') {
-        return raw
-            .replace(/"/g, '')
-            .split('.')
-            .map(part => part.trim().replace(/^\[|\]$/g, ''))
-            .filter(Boolean)
-            .map(part => `[${part.replace(/]/g, ']]')}]`)
-            .join('.');
+        const parts = (0, dialect_1.splitQualifiedParts)(raw);
+        const normalized = parts.length > 0 ? parts : [raw.trim()].filter(Boolean);
+        return normalized.map(part => `[${part.replace(/]/g, ']]')}]`).join('.');
     }
     return (0, dialect_1.dialectFor)(provider).quoteTable(raw);
 }
 function tableIdentityName(raw, defaultSchema) {
-    const cleaned = raw
-        .replace(/["`]/g, '')
-        .split('.')
-        .map(part => part.trim().replace(/^\[|\]$/g, '').toLowerCase())
+    const cleaned = (0, dialect_1.splitQualifiedParts)(raw)
+        .map(part => part.trim().toLowerCase())
         .filter(Boolean);
     if (cleaned.length > 1 && cleaned[0] === 'dbo' && (!defaultSchema || defaultSchema.toLowerCase() === 'dbo')) {
         cleaned.shift();
@@ -693,8 +687,12 @@ function parseSchemaText(text, provider = field_types_1.DEFAULT_PROVIDER) {
     // exactly as declared because their default schema is connection-specific.
     for (const model of models) {
         const schema = schemas.get(model) ?? '';
-        if (schema && (provider !== 'mssql' || schema !== 'dbo'))
-            model.tableName = `${schema}.${model.tableName}`;
+        if (schema && (provider !== 'mssql' || schema !== 'dbo')) {
+            const dialect = (0, dialect_1.dialectFor)(provider);
+            model.tableName = schema.includes('.') || model.tableName.includes('.')
+                ? `${dialect.quote(schema)}.${dialect.quote(model.tableName)}`
+                : `${schema}.${model.tableName}`;
+        }
     }
     const modelNames = models.map((model) => model.name);
     const tableNames = models.filter((model) => !model.isView).map((model) => model.name);
@@ -1334,11 +1332,7 @@ function generateColumnDiff(model, dbColumns, ops, provider = field_types_1.DEFA
     }
 }
 function isReservedMigrationTable(rawTableName) {
-    const parts = rawTableName
-        .replace(/["`]/g, '')
-        .split('.')
-        .map(part => part.trim().replace(/^\[|\]$/g, ''))
-        .filter(Boolean);
+    const parts = (0, dialect_1.splitQualifiedParts)(rawTableName);
     const bare = (parts[parts.length - 1] ?? rawTableName).toLowerCase();
     return bare === '_an5_migrations' || bare.startsWith('sqlite_');
 }

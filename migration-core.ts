@@ -15,7 +15,7 @@ import {
   resolveFieldType,
   unknownFieldTypeMessage,
 } from './generator/src/field-types';
-import { defaultClause, dialectFor, normalizeViewSql, viewSqlBody } from './generator/src/dialect';
+import { defaultClause, dialectFor, normalizeViewSql, splitQualifiedParts, viewSqlBody } from './generator/src/dialect';
 import { orderViewsByDependency } from './generator/src/view-order';
 
 export interface SchemaField {
@@ -462,22 +462,16 @@ function parseMappedIndex(line: string, directive: '@@unique' | '@@index'): Sche
 
 export function quoteTableName(raw: string, provider: Provider = DEFAULT_PROVIDER): string {
   if (provider === 'mssql') {
-    return raw
-      .replace(/"/g, '')
-      .split('.')
-      .map(part => part.trim().replace(/^\[|\]$/g, ''))
-      .filter(Boolean)
-      .map(part => `[${part.replace(/]/g, ']]')}]`)
-      .join('.');
+    const parts = splitQualifiedParts(raw);
+    const normalized = parts.length > 0 ? parts : [raw.trim()].filter(Boolean);
+    return normalized.map(part => `[${part.replace(/]/g, ']]')}]`).join('.');
   }
   return dialectFor(provider).quoteTable(raw);
 }
 
 export function tableIdentityName(raw: string, defaultSchema?: string): string {
-  const cleaned = raw
-    .replace(/["`]/g, '')
-    .split('.')
-    .map(part => part.trim().replace(/^\[|\]$/g, '').toLowerCase())
+  const cleaned = splitQualifiedParts(raw)
+    .map(part => part.trim().toLowerCase())
     .filter(Boolean);
   if (cleaned.length > 1 && cleaned[0] === 'dbo' && (!defaultSchema || defaultSchema.toLowerCase() === 'dbo')) {
     cleaned.shift();
@@ -862,7 +856,12 @@ export function parseSchemaText(text: string, provider: Provider = DEFAULT_PROVI
   // exactly as declared because their default schema is connection-specific.
   for (const model of models) {
     const schema = schemas.get(model) ?? '';
-    if (schema && (provider !== 'mssql' || schema !== 'dbo')) model.tableName = `${schema}.${model.tableName}`;
+    if (schema && (provider !== 'mssql' || schema !== 'dbo')) {
+      const dialect = dialectFor(provider);
+      model.tableName = schema.includes('.') || model.tableName.includes('.')
+        ? `${dialect.quote(schema)}.${dialect.quote(model.tableName)}`
+        : `${schema}.${model.tableName}`;
+    }
   }
 
   const modelNames = models.map((model) => model.name);
@@ -1603,11 +1602,7 @@ export function generateColumnDiff(
 }
 
 function isReservedMigrationTable(rawTableName: string): boolean {
-  const parts = rawTableName
-    .replace(/["`]/g, '')
-    .split('.')
-    .map(part => part.trim().replace(/^\[|\]$/g, ''))
-    .filter(Boolean);
+  const parts = splitQualifiedParts(rawTableName);
   const bare = (parts[parts.length - 1] ?? rawTableName).toLowerCase();
   return bare === '_an5_migrations' || bare.startsWith('sqlite_');
 }
