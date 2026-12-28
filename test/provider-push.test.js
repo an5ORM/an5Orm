@@ -735,4 +735,37 @@ test('Postgres db:push preserves dotted quoted identifiers and projects schemaNa
   assert.match(pg.tableExists('"my.schema"."events.v2"'), /schemaname = 'my\.schema' AND tablename = 'events\.v2'/);
   assert.match(pg.columnExists('"my.schema"."events.v2"', 'payload'), /table_schema = 'my\.schema' AND table_name = 'events\.v2'/);
   assert.match(pg.viewDefinition('analytics.active_users'), /SELECT definition, schemaname AS "schemaName" FROM pg_views WHERE schemaname = 'analytics'/);
+  assert.equal(pg.extensionExists('vector'), "SELECT extname FROM pg_extension WHERE extname = 'vector'");
+  assert.equal(pg.createExtension('vector'), 'CREATE EXTENSION IF NOT EXISTS "vector"');
+});
+
+test('applySchema enables pgvector before creating PostgreSQL tables with VECTOR columns and skips when installed', async () => {
+  const { parsePushSchema } = require(path.join(distSrc, 'push-schema.js'));
+  const { applySchema } = require(path.join(distSrc, 'push-apply.js'));
+  const { models, issues } = parsePushSchema(
+    `model DocumentChunk {
+       id        TEXT         @id @default(uuid())
+       embedding VECTOR(1536)
+     }`,
+    'postgres',
+  );
+  assert.deepEqual(issues, []);
+
+  const missingExtExecuted = [];
+  await applySchema(models, dialectFor('postgres'), {
+    query: async () => [],
+    execute: async (sql) => { missingExtExecuted.push(sql); },
+    log: () => {},
+  });
+  assert.equal(missingExtExecuted[0], 'CREATE EXTENSION IF NOT EXISTS "vector"');
+  assert.match(missingExtExecuted[1], /^CREATE TABLE "documentchunks"/);
+
+  const presentExtExecuted = [];
+  await applySchema(models, dialectFor('postgres'), {
+    query: async (sql) => (/pg_extension/.test(sql) ? [{ extname: 'vector' }] : []),
+    execute: async (sql) => { presentExtExecuted.push(sql); },
+    log: () => {},
+  });
+  assert.equal(presentExtExecuted.length, 1);
+  assert.match(presentExtExecuted[0], /^CREATE TABLE "documentchunks"/);
 });

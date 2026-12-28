@@ -426,3 +426,48 @@ test('PostgreSQL pgvector, extension types, and type synonyms do not trigger fal
   assert.equal(resizeOps[0].previousSqlType, 'VECTOR(768)');
   assert.match(resizeOps[0].sql, /ALTER COLUMN "embedding" TYPE VECTOR\( 1536 \)/);
 });
+
+test('PostgreSQL migrations prepend CREATE EXTENSION IF NOT EXISTS "vector" when introducing VECTOR columns', async () => {
+  const schema = parseSchemaText(`
+    model EmbeddingItem {
+      id        TEXT         @id @default(uuid())
+      embedding VECTOR(1536)
+      @@map("embedding_items")
+    }
+  `, 'postgres');
+
+  const ops = await generateDiff(schema, [], async () => [], undefined, [], undefined, 'postgres', 'public');
+  assert.deepStrictEqual(ops.map((op) => op.type), ['CREATE_EXTENSION', 'CREATE_TABLE']);
+  assert.equal(ops[0].sql, 'CREATE EXTENSION IF NOT EXISTS "vector"');
+
+  const migrationSql = buildMigrationFile('2026-12-29T00-00-00', ops, 'postgres');
+  const upIdx = migrationSql.indexOf('CREATE EXTENSION IF NOT EXISTS "vector";');
+  const tblIdx = migrationSql.indexOf('CREATE TABLE "embedding_items"');
+  assert.ok(upIdx !== -1 && tblIdx !== -1 && upIdx < tblIdx, 'pgvector extension must precede CREATE TABLE');
+  assert.doesNotMatch(migrationSql.split('-- migrate:down')[1], /DROP EXTENSION|Manual rollback required/);
+
+  const alreadyInstalledOps = await generateDiff(
+    schema,
+    [],
+    async () => [],
+    undefined,
+    [],
+    undefined,
+    'postgres',
+    'public',
+    { existingExtensions: ['vector'] },
+  );
+  assert.deepStrictEqual(alreadyInstalledOps.map((op) => op.type), ['CREATE_TABLE']);
+
+  const addVecOps = await generateDiff(
+    schema,
+    ['embedding_items'],
+    async () => [{ columnName: 'id', dataType: 'text', isNullable: false, isPrimaryKey: true, isIdentity: false, provider: 'postgres' }],
+    async () => ({ indexes: [], uniqueConstraints: [] }),
+    [],
+    undefined,
+    'postgres',
+    'public',
+  );
+  assert.deepStrictEqual(addVecOps.map((op) => op.type), ['CREATE_EXTENSION', 'ADD_COLUMN']);
+});

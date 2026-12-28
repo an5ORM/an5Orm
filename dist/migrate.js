@@ -689,17 +689,32 @@ const DESTRUCTIVE_OP_TYPES = new Set([
     'DROP_INDEX',
     'DROP_UNIQUE',
 ]);
+async function getExistingExtensions(schemaModels) {
+    if (migrationProvider !== 'postgres')
+        return [];
+    const hasVector = schemaModels.some(model => !model.isView && model.fields.some(field => /^VECTOR\s*(\(|$)/i.test(field.sqlType.trim())));
+    if (!hasVector)
+        return [];
+    try {
+        const rows = await (await getDb()).$queryRawUnsafe('SELECT extname FROM pg_extension');
+        return rows.map(row => (row.extname ?? '').trim().toLowerCase()).filter(Boolean);
+    }
+    catch {
+        return [];
+    }
+}
 async function cmdDiff(args = []) {
     const { allowDestructive } = (0, migration_core_1.parseDiffCommandOptions)(args);
     console.log('\n🔍 Comparing schema with database...\n');
     const schemaModels = parseSchema();
     const dbTables = await getExistingTables();
     const dbViews = await getExistingViews();
+    const existingExtensions = await getExistingExtensions(schemaModels);
     const modelCount = schemaModels.filter(model => !model.isView).length;
     const viewCount = schemaModels.length - modelCount;
     console.log(`Schema: ${modelCount} models, ${viewCount} views`);
     console.log(`Database: ${dbTables.length} tables, ${dbViews.length} views\n`);
-    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive });
+    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive, existingExtensions });
     if (ops.length === 0) {
         console.log('✅ Schema is in sync with database.');
         return;
@@ -726,7 +741,8 @@ async function cmdGenerate(args = []) {
     const schemaModels = parseSchema();
     const dbTables = await getExistingTables();
     const dbViews = await getExistingViews();
-    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive });
+    const existingExtensions = await getExistingExtensions(schemaModels);
+    const ops = await (0, migration_core_1.generateDiff)(schemaModels, dbTables, introspectTable, introspectTableArtifacts, dbViews, introspectViewDefinition, migrationProvider, currentDefaultSchema(), { allowDestructive, existingExtensions });
     if (ops.length === 0) {
         console.log('No migrations needed.');
         return;

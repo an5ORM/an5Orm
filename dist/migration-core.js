@@ -1355,6 +1355,32 @@ function isReservedMigrationTable(rawTableName) {
     const bare = (parts[parts.length - 1] ?? rawTableName).toLowerCase();
     return bare === '_an5_migrations' || bare.startsWith('sqlite_');
 }
+function isVectorSqlType(sqlType) {
+    return /^VECTOR\s*(\(|$)/i.test(sqlType.trim());
+}
+function opsNeedPostgresVectorExtension(schemaModels, ops) {
+    const modelsByTable = new Map();
+    for (const model of schemaModels) {
+        modelsByTable.set(model.tableName, model);
+    }
+    return ops.some((op) => {
+        const model = modelsByTable.get(op.table);
+        if (!model)
+            return false;
+        if (op.type === 'CREATE_TABLE') {
+            return model.fields.some((field) => isVectorSqlType(field.sqlType));
+        }
+        if (op.type === 'ADD_COLUMN' && op.column) {
+            const field = model.fields.find((item) => item.name === op.column);
+            return field ? isVectorSqlType(field.sqlType) : false;
+        }
+        if (op.type === 'ALTER_COLUMN' && op.column && op.sql && /\bTYPE\b/i.test(op.sql)) {
+            const field = model.fields.find((item) => item.name === op.column);
+            return field ? isVectorSqlType(field.sqlType) : false;
+        }
+        return false;
+    });
+}
 async function generateDiff(schemaModels, dbTables, introspectTable, introspectArtifacts, dbViews = [], introspectViewDefinition, provider = field_types_1.DEFAULT_PROVIDER, defaultSchema, options = {}) {
     const dialect = (0, dialect_1.dialectFor)(provider);
     const allowDestructive = Boolean(options.allowDestructive);
@@ -1495,6 +1521,17 @@ async function generateDiff(schemaModels, dbTables, introspectTable, introspectA
     else {
         ops.push(...dropTableOps, ...createViewOps, ...dropViewOps);
     }
+    if (provider === 'postgres' && opsNeedPostgresVectorExtension(tableModels, ops)) {
+        const installed = new Set((options.existingExtensions ?? []).map((name) => name.trim().toLowerCase()));
+        if (!installed.has('vector')) {
+            ops.unshift({
+                type: 'CREATE_EXTENSION',
+                table: 'vector',
+                details: 'Enable pgvector extension required by VECTOR columns',
+                sql: dialect.createExtension ? dialect.createExtension('vector') : 'CREATE EXTENSION IF NOT EXISTS "vector"',
+            });
+        }
+    }
     return ops;
 }
 function buildMigrationFile(timestamp, ops, provider = field_types_1.DEFAULT_PROVIDER) {
@@ -1553,6 +1590,9 @@ function buildDownMigrationSql(ops, provider = field_types_1.DEFAULT_PROVIDER) {
     const dialect = (0, dialect_1.dialectFor)(provider);
     for (const op of [...ops].reverse()) {
         const table = quoteTableName(op.table, provider);
+        if (op.type === 'CREATE_EXTENSION') {
+            continue;
+        }
         if (op.type === 'CREATE_TABLE') {
             lines.push(`DROP TABLE ${table}`);
             continue;

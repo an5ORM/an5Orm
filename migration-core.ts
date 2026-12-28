@@ -74,7 +74,7 @@ export interface DbColumn {
 }
 
 export interface MigrationOp {
-  type: 'CREATE_TABLE' | 'ADD_COLUMN' | 'DROP_COLUMN' | 'ALTER_COLUMN' | 'ADD_INDEX' | 'ADD_UNIQUE' | 'DROP_INDEX' | 'DROP_UNIQUE' | 'DROP_TABLE' | 'CREATE_VIEW' | 'DROP_VIEW';
+  type: 'CREATE_EXTENSION' | 'CREATE_TABLE' | 'ADD_COLUMN' | 'DROP_COLUMN' | 'ALTER_COLUMN' | 'ADD_INDEX' | 'ADD_UNIQUE' | 'DROP_INDEX' | 'DROP_UNIQUE' | 'DROP_TABLE' | 'CREATE_VIEW' | 'DROP_VIEW';
   table: string;
   column?: string;
   details?: string;
@@ -107,6 +107,8 @@ export interface ColumnDiffContext {
 
 export interface GenerateDiffOptions {
   allowDestructive?: boolean;
+  /** Installed PostgreSQL extension names (lowercase) used to skip redundant CREATE EXTENSION ops. */
+  existingExtensions?: readonly string[];
 }
 
 export interface DiffCommandOptions {
@@ -1627,6 +1629,33 @@ function isReservedMigrationTable(rawTableName: string): boolean {
   return bare === '_an5_migrations' || bare.startsWith('sqlite_');
 }
 
+function isVectorSqlType(sqlType: string): boolean {
+  return /^VECTOR\s*(\(|$)/i.test(sqlType.trim());
+}
+
+function opsNeedPostgresVectorExtension(schemaModels: readonly SchemaModel[], ops: readonly MigrationOp[]): boolean {
+  const modelsByTable = new Map<string, SchemaModel>();
+  for (const model of schemaModels) {
+    modelsByTable.set(model.tableName, model);
+  }
+  return ops.some((op) => {
+    const model = modelsByTable.get(op.table);
+    if (!model) return false;
+    if (op.type === 'CREATE_TABLE') {
+      return model.fields.some((field) => isVectorSqlType(field.sqlType));
+    }
+    if (op.type === 'ADD_COLUMN' && op.column) {
+      const field = model.fields.find((item) => item.name === op.column);
+      return field ? isVectorSqlType(field.sqlType) : false;
+    }
+    if (op.type === 'ALTER_COLUMN' && op.column && op.sql && /\bTYPE\b/i.test(op.sql)) {
+      const field = model.fields.find((item) => item.name === op.column);
+      return field ? isVectorSqlType(field.sqlType) : false;
+    }
+    return false;
+  });
+}
+
 export async function generateDiff(
   schemaModels: SchemaModel[],
   dbTables: string[],
@@ -1794,6 +1823,18 @@ export async function generateDiff(
     ops.push(...dropTableOps, ...createViewOps, ...dropViewOps);
   }
 
+  if (provider === 'postgres' && opsNeedPostgresVectorExtension(tableModels, ops)) {
+    const installed = new Set((options.existingExtensions ?? []).map((name) => name.trim().toLowerCase()));
+    if (!installed.has('vector')) {
+      ops.unshift({
+        type: 'CREATE_EXTENSION',
+        table: 'vector',
+        details: 'Enable pgvector extension required by VECTOR columns',
+        sql: dialect.createExtension ? dialect.createExtension('vector') : 'CREATE EXTENSION IF NOT EXISTS "vector"',
+      });
+    }
+  }
+
   return ops;
 }
 
@@ -1857,6 +1898,9 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
 
   for (const op of [...ops].reverse()) {
     const table = quoteTableName(op.table, provider);
+    if (op.type === 'CREATE_EXTENSION') {
+      continue;
+    }
     if (op.type === 'CREATE_TABLE') {
       lines.push(`DROP TABLE ${table}`);
       continue;

@@ -50,7 +50,7 @@ export interface DbColumn {
     defaultValue?: string;
 }
 export interface MigrationOp {
-    type: 'CREATE_TABLE' | 'ADD_COLUMN' | 'DROP_COLUMN' | 'ALTER_COLUMN' | 'ADD_INDEX' | 'ADD_UNIQUE' | 'DROP_INDEX' | 'DROP_UNIQUE' | 'DROP_TABLE' | 'CREATE_VIEW' | 'DROP_VIEW';
+    type: 'CREATE_EXTENSION' | 'CREATE_TABLE' | 'ADD_COLUMN' | 'DROP_COLUMN' | 'ALTER_COLUMN' | 'ADD_INDEX' | 'ADD_UNIQUE' | 'DROP_INDEX' | 'DROP_UNIQUE' | 'DROP_TABLE' | 'CREATE_VIEW' | 'DROP_VIEW';
     table: string;
     column?: string;
     details?: string;
@@ -83,6 +83,8 @@ export interface ColumnDiffContext {
 }
 export interface GenerateDiffOptions {
     allowDestructive?: boolean;
+    /** Installed PostgreSQL extension names (lowercase) used to skip redundant CREATE EXTENSION ops. */
+    existingExtensions?: readonly string[];
 }
 export interface DiffCommandOptions {
     allowDestructive: boolean;

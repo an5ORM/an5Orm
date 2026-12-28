@@ -32,6 +32,9 @@ function parsePushOptions(args) {
     }
     return { dryRun, skipSnapshot };
 }
+function schemaHasVectorColumn(models) {
+    return models.some((model) => model.fields.some((field) => /^VECTOR\s*(\(|$)/i.test(field.sqlType.trim())));
+}
 /**
  * Creates whatever the schema has and the database does not.
  *
@@ -48,6 +51,13 @@ async function applySchema(models, dialect, db, views = []) {
         uniqueConstraintsAdded: 0,
         viewsApplied: 0,
     };
+    if (dialect.provider === 'postgres' && schemaHasVectorColumn(models)) {
+        const extRows = dialect.extensionExists ? await db.query(dialect.extensionExists('vector')) : [];
+        if (extRows.length === 0 && dialect.createExtension) {
+            db.log('Enabling PostgreSQL pgvector extension ("vector")...');
+            await db.execute(dialect.createExtension('vector'));
+        }
+    }
     for (const model of models) {
         const tableName = (0, push_schema_1.qualifiedTableName)(model);
         const sqlTableName = dialect.quoteTable(tableName);

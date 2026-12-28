@@ -520,6 +520,12 @@ function createDialect(provider, quote) {
             return `ALTER TABLE ${table} ADD ${columnDefinition(withoutUnique)}`;
         },
         addUniqueConstraint: (name, table, fields) => `ALTER TABLE ${table} ADD CONSTRAINT ${name} UNIQUE (${list(fields)})`,
+        ...(provider === 'postgres'
+            ? {
+                extensionExists: (name) => `SELECT extname FROM pg_extension WHERE extname = ${sqlLiteral(name)}`,
+                createExtension: (name) => `CREATE EXTENSION IF NOT EXISTS ${doubleQuote(name)}`,
+            }
+            : {}),
     };
 }
 /**

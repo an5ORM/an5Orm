@@ -778,6 +778,20 @@ const DESTRUCTIVE_OP_TYPES = new Set([
   'DROP_UNIQUE',
 ]);
 
+async function getExistingExtensions(schemaModels: SchemaModel[]): Promise<string[]> {
+  if (migrationProvider !== 'postgres') return [];
+  const hasVector = schemaModels.some(
+    model => !model.isView && model.fields.some(field => /^VECTOR\s*(\(|$)/i.test(field.sqlType.trim())),
+  );
+  if (!hasVector) return [];
+  try {
+    const rows = await (await getDb()).$queryRawUnsafe<{ extname?: string }>('SELECT extname FROM pg_extension');
+    return rows.map(row => (row.extname ?? '').trim().toLowerCase()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 async function cmdDiff(args: string[] = []) {
   const { allowDestructive } = parseDiffCommandOptions(args);
   console.log('\n🔍 Comparing schema with database...\n');
@@ -785,6 +799,7 @@ async function cmdDiff(args: string[] = []) {
   const schemaModels = parseSchema();
   const dbTables = await getExistingTables();
   const dbViews = await getExistingViews();
+  const existingExtensions = await getExistingExtensions(schemaModels);
 
   const modelCount = schemaModels.filter(model => !model.isView).length;
   const viewCount = schemaModels.length - modelCount;
@@ -800,7 +815,7 @@ async function cmdDiff(args: string[] = []) {
     introspectViewDefinition,
     migrationProvider,
     currentDefaultSchema(),
-    { allowDestructive },
+    { allowDestructive, existingExtensions },
   );
 
   if (ops.length === 0) {
@@ -831,6 +846,7 @@ async function cmdGenerate(args: string[] = []) {
   const schemaModels = parseSchema();
   const dbTables = await getExistingTables();
   const dbViews = await getExistingViews();
+  const existingExtensions = await getExistingExtensions(schemaModels);
   const ops = await generateDiff(
     schemaModels,
     dbTables,
@@ -840,7 +856,7 @@ async function cmdGenerate(args: string[] = []) {
     introspectViewDefinition,
     migrationProvider,
     currentDefaultSchema(),
-    { allowDestructive },
+    { allowDestructive, existingExtensions },
   );
 
   if (ops.length === 0) {

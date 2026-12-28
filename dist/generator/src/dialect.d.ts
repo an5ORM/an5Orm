@@ -110,6 +110,10 @@ export interface PushDialect {
     /** `ALTER TABLE ... ADD <column>`, nullability included. */
     addColumn(quotedTable: string, column: ColumnSpec): string;
     addUniqueConstraint(quotedName: string, quotedTable: string, quotedFields: string[]): string;
+    /** Query returning one row when a database extension is already installed. */
+    extensionExists?(name: string): string;
+    /** Idempotent DDL statement enabling a database extension when missing. */
+    createExtension?(name: string): string;
 }
 /**
  * The `SELECT` body of a view definition.
