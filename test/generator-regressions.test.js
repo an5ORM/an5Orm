@@ -1339,9 +1339,21 @@ view ActiveDocument {
   assertIncludes(tsIndex, '$listVectorCollections()');
 
   const pyClient = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
+  assertIncludes(pyClient, 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata');
+  assertIncludes(pyClient, 'def view(self, name: str) -> ViewClient:');
+  assertIncludes(pyClient, 'def close(self) -> None:');
+  assertIncludes(pyClient, "def __enter__(self) -> 'An5Client':");
+  assertIncludes(pyClient, 'def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:');
   assertIncludes(pyClient, 'def vector_store_only(self) -> bool:');
   assertIncludes(pyClient, 'def vector_health(self) -> Dict[str, Any]:');
   assertIncludes(pyClient, 'def list_vector_collections(self) -> List[str]:');
+
+  const pyNoViewsDir = path.join(tmpRoot, 'vec-py-noviews');
+  new PythonGenerator(path.join(pyNoViewsDir, 'an5_metadata.py')).generate(models.filter((m) => !m.isView));
+  const pyNoViewsClient = fs.readFileSync(path.join(pyNoViewsDir, 'an5_client.py'), 'utf8');
+  assertIncludes(pyNoViewsClient, 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata');
+  assertIncludes(pyNoViewsClient, 'def view(self, name: str) -> ViewClient:');
+  assertIncludes(pyNoViewsClient, 'def close(self) -> None:');
 
   const rustModels = fs.readFileSync(path.join(rustDir, 'src', 'models.rs'), 'utf8');
   const rustClient = fs.readFileSync(path.join(rustDir, 'src', 'client.rs'), 'utf8');

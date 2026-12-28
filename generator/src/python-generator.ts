@@ -396,7 +396,6 @@ export class PythonGenerator {
   }
 
   private generateClient(models: Model[], outputDir: string) {
-    const hasViews = models.some((model) => model.isView);
     let content = '# This file is auto-generated. Do not edit directly.\n';
     content += 'import os\n';
     content += 'from typing import Dict, List, Optional, Any, Callable, TYPE_CHECKING\n\n';
@@ -406,7 +405,7 @@ export class PythonGenerator {
     // generated output dir, so no relative-import fallback here — a
     // relative fallback would be unresolvable and trip Pylance
     // `reportMissingImports` on every generated client.
-    content += `from an5_adapter import An5Adapter, AdapterTableClient${hasViews ? ', ViewClient' : ''}, create_an5_adapter, set_adapter_metadata\n\n`;
+    content += 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata\n\n';
 
     const metadataModule = this.metadataModule();
     content += 'try:\n';
@@ -466,6 +465,14 @@ export class PythonGenerator {
     content += '\n';
     content += '    def __getattr__(self, name: str) -> AdapterTableClient[Any]:\n';
     content += '        return self.adapter.table(name)\n\n';
+    content += '    def view(self, name: str) -> ViewClient:\n';
+    content += '        return self.adapter.view(name)\n\n';
+    content += '    def close(self) -> None:\n';
+    content += '        self.adapter.close()\n\n';
+    content += '    def __enter__(self) -> \'An5Client\':\n';
+    content += '        return self\n\n';
+    content += '    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:\n';
+    content += '        self.close()\n\n';
     content += '    def query_raw(self, sql: str, *params) -> List[Dict]:\n';
     content += '        return self.adapter.query_raw(sql, *params)\n\n';
     content += '    def execute_raw(self, sql: str, *params) -> int:\n';
