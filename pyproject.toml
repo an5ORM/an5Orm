@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "an5-orm"
 version = "1.6.0"
-description = "Lightweight ORM for SQL Server with Python support."
+description = "Thin AN5 ORM Python entry/shim package wrapping an5-adapters (schema parsing, CLI, and code generation live in the Node @an5/orm package)."
 readme = "README.md"
 requires-python = ">=3.8"
 authors = [{ name = "an5ORM" }]

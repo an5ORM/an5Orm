@@ -3,6 +3,7 @@ import path from 'path';
 import { loadConfig, providerFromConfig, ConfigError, formatIssues, OutputTarget } from './config';
 import { FieldTypeError, PROVIDER_LABELS } from './field-types';
 import { SchemaParser } from './parser';
+import { buildSchemaIr } from './ir';
 import { CodeGenerator } from './code-generator';
 import { MetadataGenerator } from './metadata-generator';
 import { PythonGenerator } from './python-generator';
@@ -108,6 +109,14 @@ async function main() {
     const parser = new SchemaParser(schemaDir, provider);
     const models = await parser.parse();
     console.log(`📦 Parsed ${models.length} models from schema.`);
+
+    const irDoc = buildSchemaIr(models, provider);
+    const irOutputPath = path.join(path.dirname(outputMetadataPath), 'an5-ir.json');
+    if (enabledOutputs.has('typescript') && generateMetadata) {
+      fs.mkdirSync(path.dirname(irOutputPath), { recursive: true });
+      fs.writeFileSync(irOutputPath, JSON.stringify(irDoc, null, 2) + '\n');
+      console.log(`✨ Generated versioned IR (v${irDoc.schemaVersion}) in ${irOutputPath}`);
+    }
 
     if (enabledOutputs.has('typescript')) {
       const codeGen = new CodeGenerator(outputTypesDir);

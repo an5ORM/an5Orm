@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.unknownFieldTypeMessage = exports.resolveFieldType = exports.fieldTypesFor = exports.defaultSqlTypeForTs = exports.PROVIDER_LABELS = exports.PROVIDER_FIELD_TYPES = exports.PROVIDERS = exports.FieldTypeError = exports.DEFAULT_PROVIDER = exports.prepareCodeRequest = exports.detectCodeLanguage = exports.CODE_LANGUAGES = exports.fieldKind = exports.sqlLiteral = exports.defaultClause = exports.dialectFor = exports.providerForProject = exports.providerFromConfig = exports.detectProvider = exports.SwiftGenerator = exports.KotlinGenerator = exports.JavaGenerator = exports.RustGenerator = exports.GolangGenerator = exports.DotnetGenerator = exports.PythonGenerator = exports.MetadataGenerator = exports.CodeGenerator = exports.sqlTypeToTs = exports.SchemaParser = void 0;
+exports.unknownFieldTypeMessage = exports.resolveFieldType = exports.fieldTypesFor = exports.defaultSqlTypeForTs = exports.PROVIDER_LABELS = exports.PROVIDER_FIELD_TYPES = exports.PROVIDERS = exports.FieldTypeError = exports.DEFAULT_PROVIDER = exports.prepareCodeRequest = exports.detectCodeLanguage = exports.CODE_LANGUAGES = exports.fieldKind = exports.sqlLiteral = exports.defaultClause = exports.dialectFor = exports.providerForProject = exports.providerFromConfig = exports.detectProvider = exports.SwiftGenerator = exports.KotlinGenerator = exports.JavaGenerator = exports.RustGenerator = exports.GolangGenerator = exports.DotnetGenerator = exports.PythonGenerator = exports.MetadataGenerator = exports.CodeGenerator = exports.validateSchemaIr = exports.parseContractMajor = exports.buildSchemaIr = exports.AN5_CONTRACT_MAJOR = exports.AN5_CONTRACT_VERSION = exports.sqlTypeToTs = exports.SchemaParser = void 0;
 /**
  * Side-effect-free entrypoint for programmatic use of the code generator.
  *
@@ -24,6 +24,12 @@ exports.unknownFieldTypeMessage = exports.resolveFieldType = exports.fieldTypesF
 var parser_1 = require("./parser");
 Object.defineProperty(exports, "SchemaParser", { enumerable: true, get: function () { return parser_1.SchemaParser; } });
 Object.defineProperty(exports, "sqlTypeToTs", { enumerable: true, get: function () { return parser_1.sqlTypeToTs; } });
+var ir_1 = require("./ir");
+Object.defineProperty(exports, "AN5_CONTRACT_VERSION", { enumerable: true, get: function () { return ir_1.AN5_CONTRACT_VERSION; } });
+Object.defineProperty(exports, "AN5_CONTRACT_MAJOR", { enumerable: true, get: function () { return ir_1.AN5_CONTRACT_MAJOR; } });
+Object.defineProperty(exports, "buildSchemaIr", { enumerable: true, get: function () { return ir_1.buildSchemaIr; } });
+Object.defineProperty(exports, "parseContractMajor", { enumerable: true, get: function () { return ir_1.parseContractMajor; } });
+Object.defineProperty(exports, "validateSchemaIr", { enumerable: true, get: function () { return ir_1.validateSchemaIr; } });
 var code_generator_1 = require("./code-generator");
 Object.defineProperty(exports, "CodeGenerator", { enumerable: true, get: function () { return code_generator_1.CodeGenerator; } });
 var metadata_generator_1 = require("./metadata-generator");

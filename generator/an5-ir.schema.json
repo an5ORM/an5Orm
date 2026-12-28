@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://an5orm.github.io/schemas/an5-ir-v1.schema.json",
+  "title": "AN5 ORM Intermediate Representation (IR) v1",
+  "description": "Versioned contract emitted by @an5/orm when parsing .an5 schemas for code generators and multi-language adapters.",
+  "type": "object",
+  "required": ["schemaVersion", "provider", "models"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"
+    },
+    "provider": {
+      "type": "string",
+      "enum": ["mssql", "postgres", "mysql", "sqlite"]
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "schemaName", "tableName", "qualifiedTable", "isView", "fields", "relations"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "schemaName": { "type": "string" },
+          "tableName": { "type": "string", "minLength": 1 },
+          "qualifiedTable": { "type": "string", "minLength": 1 },
+          "isView": { "type": "boolean" },
+          "viewSql": { "type": "string" },
+          "description": { "type": "string" },
+          "compoundUniques": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "ts", "sql", "isOptional", "hasDefault", "isId"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "ts": { "type": "string", "minLength": 1 },
+                "sql": { "type": "string", "minLength": 1 },
+                "isOptional": { "type": "boolean" },
+                "hasDefault": { "type": "boolean" },
+                "isId": { "type": "boolean" },
+                "description": { "type": "string" }
+              }
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "type", "isArray", "isOptional", "foreignKey", "localKey", "relationName"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "type": { "type": "string", "minLength": 1 },
+                "isArray": { "type": "boolean" },
+                "isOptional": { "type": "boolean" },
+                "foreignKey": { "type": "string", "minLength": 1 },
+                "localKey": { "type": "string", "minLength": 1 },
+                "relationName": { "type": "string" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

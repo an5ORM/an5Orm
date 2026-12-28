@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MetadataGenerator = void 0;
 const fs_1 = __importDefault(require("fs"));
 const types_1 = require("./types");
+const ir_1 = require("./ir");
 class MetadataGenerator {
     constructor(outputPath, relationImport = 'import type { RelationDef } from "@an5/orm";') {
         this.outputPath = outputPath;
@@ -14,6 +15,7 @@ class MetadataGenerator {
     generate(models) {
         let metaContent = '// This file is auto-generated. Do not edit directly.\n\n';
         metaContent += `${this.relationImport}\n\n`;
+        metaContent += `export const contractVersion = ${JSON.stringify(ir_1.AN5_CONTRACT_VERSION)};\n\n`;
         metaContent += 'export const modelToTable: Record<string, string> = {\n';
         for (const model of models) {
             const props = this.getAllPropertyVariations(model.name);

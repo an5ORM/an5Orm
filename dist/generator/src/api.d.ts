@@ -19,6 +19,8 @@
  * ```
  */
 export { SchemaParser, sqlTypeToTs } from './parser';
+export { AN5_CONTRACT_VERSION, AN5_CONTRACT_MAJOR, buildSchemaIr, parseContractMajor, validateSchemaIr, } from './ir';
+export type { An5IrDocument, An5IrField, An5IrModel, An5IrRelation } from './ir';
 export { CodeGenerator } from './code-generator';
 export { MetadataGenerator } from './metadata-generator';
 export { PythonGenerator } from './python-generator';

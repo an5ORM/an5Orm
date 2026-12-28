@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Model, bracketedTableName } from './types';
+import { AN5_CONTRACT_VERSION } from './ir';
 
 export class MetadataGenerator {
   constructor(
@@ -11,6 +12,7 @@ export class MetadataGenerator {
   public generate(models: Model[]) {
     let metaContent = '// This file is auto-generated. Do not edit directly.\n\n';
     metaContent += `${this.relationImport}\n\n`;
+    metaContent += `export const contractVersion = ${JSON.stringify(AN5_CONTRACT_VERSION)};\n\n`;
 
     metaContent += 'export const modelToTable: Record<string, string> = {\n';
     for (const model of models) {

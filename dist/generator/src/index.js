@@ -8,6 +8,7 @@ const path_1 = __importDefault(require("path"));
 const config_1 = require("./config");
 const field_types_1 = require("./field-types");
 const parser_1 = require("./parser");
+const ir_1 = require("./ir");
 const code_generator_1 = require("./code-generator");
 const metadata_generator_1 = require("./metadata-generator");
 const python_generator_1 = require("./python-generator");
@@ -111,6 +112,13 @@ async function main() {
         const parser = new parser_1.SchemaParser(schemaDir, provider);
         const models = await parser.parse();
         console.log(`📦 Parsed ${models.length} models from schema.`);
+        const irDoc = (0, ir_1.buildSchemaIr)(models, provider);
+        const irOutputPath = path_1.default.join(path_1.default.dirname(outputMetadataPath), 'an5-ir.json');
+        if (enabledOutputs.has('typescript') && generateMetadata) {
+            fs_1.default.mkdirSync(path_1.default.dirname(irOutputPath), { recursive: true });
+            fs_1.default.writeFileSync(irOutputPath, JSON.stringify(irDoc, null, 2) + '\n');
+            console.log(`✨ Generated versioned IR (v${irDoc.schemaVersion}) in ${irOutputPath}`);
+        }
         if (enabledOutputs.has('typescript')) {
             const codeGen = new code_generator_1.CodeGenerator(outputTypesDir);
             codeGen.generate(models);

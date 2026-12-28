@@ -4,9 +4,21 @@ The Schema, Code Generator, and Migration Toolkit for the AN5 ecosystem.
 
 ## Overview
 
-`@an5/orm` provides core schema parsing, multi-language code generation (TypeScript, Python, .NET C#, Golang, Rust), database introspection (`pull`), schema deployment (`push`), and automated database migrations.
+`@an5/orm` provides core schema parsing, **versioned schema IR output (`an5-ir.json` / `generator/an5-ir.schema.json`)**, code generation, database introspection (`pull`), schema deployment (`push`), and automated database migrations.
 
-Runtime database connections, query building, transactions, and multi-database drivers (MSSQL, PostgreSQL, MySQL, SQLite, Google Sheets) are powered by **[@an5/adapters](https://github.com/an5ORM/an5Adapters)**.
+> **Package roles (npm & PyPI):**
+> - **`@an5/orm` (npm)** owns the `.an5` parser, IR contract (`schemaVersion: "1.0.0"`), generators, and `db:*` CLI commands.
+> - **`an5-orm` (PyPI, ~5 KB)** is intentionally a thin Python shim package that depends on **`an5-adapters`**. All Python query execution, connection pooling, transactions, and drivers live in `an5-adapters` — it is not a standalone ORM runtime.
+> - **Tier 1 focus:** **PostgreSQL (with pgvector)** on **TypeScript** and **Python**. Other SQL dialects (`SQL Server`, `MySQL`, `SQLite`), other languages (`Go`, `C#`, `Rust`, `Java`, `Kotlin`, `Swift`), `Google Sheets`, and external vector backends (`NBase`, `Qdrant`, `Chroma`, `Pinecone`, `Weaviate`, `Milvus`) are secondary or experimental.
+
+Runtime database connections, query building, transactions, and drivers are powered by **[@an5/adapters](https://github.com/an5ORM/an5Adapters)**.
+
+### Escape Hatch (Avoid Lock-in)
+
+Keep application code decoupled from AN5 behind a thin repository interface, and generate plain SQL migrations you can run or audit without AN5:
+
+- Run `npx @an5/orm db:migrate diff` / `db:migrate generate` to emit plain SQL files under your migrations folder.
+- Wrap model calls (`db.user.findMany(...)`) inside repository modules so switching to raw SQL (`pg`/`psycopg`) or another ORM touches only the repository layer.
 
 ## Features
 

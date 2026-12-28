@@ -128,7 +128,7 @@ test("the python client imports the configured metadata file name", async () => 
 
   const client = fs.readFileSync(path.join(outDir, 'an5_client.py'), 'utf8');
   assert.ok(
-    client.includes('from an5Metadata import MODEL_TO_TABLE'),
+    client.includes('from an5Metadata import CONTRACT_VERSION, MODEL_TO_TABLE'),
     `the client must import an5Metadata, got:\n${client.split('\n').slice(0, 20).join('\n')}`
   );
   assert.ok(!/from\s+\.?(an5_metadata)\b/.test(client), 'no reference to an5_metadata may remain');
