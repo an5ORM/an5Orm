@@ -489,7 +489,13 @@ export function tableIdentityName(raw: string, defaultSchema?: string): string {
 }
 
 function tableSchemaPrefix(rawTable: string): string | undefined {
-  const parts = rawTable.replace(/[\[\]"`]/g, '').split('.').filter(Boolean);
+  const parts: string[] = [];
+  const partPattern = new RegExp(SQL_IDENT_PART, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = partPattern.exec(rawTable)) !== null) {
+    const token = normalizeSqlIdentifierToken(match[0]);
+    if (token) parts.push(token);
+  }
   return parts.length >= 2 ? parts[parts.length - 2] : undefined;
 }
 
@@ -512,6 +518,16 @@ function matchCaptured(sql: string | undefined, pattern: RegExp): string | null 
   if (!sql) return null;
   const match = sql.match(pattern);
   return match?.slice(1).find((capture): capture is string => capture !== undefined) ?? null;
+}
+
+function extractQuotedIdentifier(sql: string | undefined, pattern: RegExp): string | null {
+  if (!sql) return null;
+  const match = sql.match(pattern);
+  if (!match) return null;
+  if (match[1] !== undefined) return match[1].replace(/\]\]/g, ']');
+  if (match[2] !== undefined) return match[2].replace(/""/g, '"');
+  if (match[3] !== undefined) return match[3].replace(/``/g, '`');
+  return null;
 }
 
 function parseTypeArgs(sqlType: string): { base: string; args: string[] } {
@@ -1847,10 +1863,9 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
       continue;
     }
     if (op.type === 'ADD_INDEX') {
-      const indexName = matchCaptured(op.sql, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
+      const indexName = extractQuotedIdentifier(op.sql, /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:\[([^\]]+)]|"((?:""|[^"])*)"|`((?:``|[^`])*)`)/i);
       if (indexName) {
-        const unescaped = indexName.replace(/""/g, '"').replace(/``/g, '`');
-        lines.push(dropIndexSql(op.table, unescaped, provider));
+        lines.push(dropIndexSql(op.table, indexName, provider));
       }
       continue;
     }
@@ -1875,8 +1890,16 @@ export function buildDownMigrationSql(ops: MigrationOp[], provider: Provider = D
       if (op.type === 'ALTER_COLUMN' && op.column && op.previousSqlType && typeof op.previousNullable === 'boolean') {
         const column = dialect.quote(op.column);
         if (provider === 'postgres') {
-          lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${op.previousSqlType}`);
-          lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${op.previousNullable ? 'DROP NOT NULL' : 'SET NOT NULL'}`);
+          const hasTypeClause = /\bALTER\s+COLUMN\s+(?:"(?:[^"]|"")+"|\[[^\]]+\]|`(?:[^`]|``)+`|\S+)\s+TYPE\b/i.test(op.sql);
+          const hasNullableClause = /\bALTER\s+COLUMN\s+(?:"(?:[^"]|"")+"|\[[^\]]+\]|`(?:[^`]|``)+`|\S+)\s+(?:SET|DROP)\s+NOT\s+NULL\b/i.test(op.sql);
+          const emitType = hasTypeClause || !hasNullableClause;
+          const emitNullable = hasNullableClause || !hasTypeClause;
+          if (emitType) {
+            lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${op.previousSqlType}`);
+          }
+          if (emitNullable) {
+            lines.push(`ALTER TABLE ${table} ALTER COLUMN ${column} ${op.previousNullable ? 'DROP NOT NULL' : 'SET NOT NULL'}`);
+          }
         } else if (provider === 'mysql') {
           lines.push(`ALTER TABLE ${table} MODIFY COLUMN ${column} ${op.previousSqlType}${op.previousNullable ? ' NULL' : ' NOT NULL'}`);
         } else {
@@ -1985,7 +2008,8 @@ export function splitSqlBatches(sql: string): string[] {
 export function splitSqlStatements(sql: string): string[] {
   const statements: string[] = [];
   let current = '';
-  let mode: 'normal' | 'single' | 'double' | 'backtick' | 'bracket' | 'line-comment' | 'block-comment' = 'normal';
+  let mode: 'normal' | 'single' | 'double' | 'backtick' | 'bracket' | 'line-comment' | 'block-comment' | 'dollar' = 'normal';
+  let dollarTag: string | null = null;
 
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
@@ -2003,6 +2027,17 @@ export function splitSqlStatements(sql: string): string[] {
         i++;
         mode = 'normal';
       }
+      continue;
+    }
+    if (mode === 'dollar') {
+      if (dollarTag && sql.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+        mode = 'normal';
+        continue;
+      }
+      current += ch;
       continue;
     }
     if (mode === 'single') {
@@ -2049,6 +2084,16 @@ export function splitSqlStatements(sql: string): string[] {
       i++;
       mode = 'block-comment';
       continue;
+    }
+    if (ch === '$') {
+      const match = sql.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
+      if (match) {
+        dollarTag = match[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        mode = 'dollar';
+        continue;
+      }
     }
     if (ch === "'") { current += ch; mode = 'single'; continue; }
     if (ch === '"') { current += ch; mode = 'double'; continue; }

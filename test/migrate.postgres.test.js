@@ -219,3 +219,93 @@ test('PostgreSQL allowDestructive emits executable schema-qualified DROP stateme
   assert.equal(ops[3].sql, 'DROP VIEW IF EXISTS "analytics"."old_view"');
   assert.equal(ops[4].sql, 'DROP TABLE "analytics"."old_events"');
 });
+
+test('splitSqlStatements preserves PostgreSQL dollar-quoted preflight and DO blocks', () => {
+  const preflight = `
+    DO $$ BEGIN IF EXISTS (SELECT 1 FROM "widgets" WHERE "label" IS NULL) THEN RAISE EXCEPTION 'an5 migration preflight failed: widgets.label contains NULL values.'; END IF; END $$;
+    DO $preflight$ BEGIN
+      RAISE NOTICE 'semi;colon';
+    END $preflight$;
+  `;
+  const statements = splitSqlStatements(preflight);
+  assert.equal(statements.length, 2);
+  assert.match(statements[0], /^DO \$\$ BEGIN[\s\S]*END \$\$$/);
+  assert.match(statements[1], /^DO \$preflight\$ BEGIN[\s\S]*END \$preflight\$$/);
+});
+
+test('PostgreSQL rollback handles quoted dotted table names, escaped index quotes, and single-clause ALTER_COLUMN', () => {
+  const dottedDown = buildDownMigrationSql([
+    {
+      type: 'ADD_INDEX',
+      table: 'analytics."events.v2"',
+      sql: 'CREATE INDEX "ix_events_v2" ON "analytics"."events.v2" ("code")',
+    },
+    {
+      type: 'ADD_INDEX',
+      table: '"my.schema"."events"',
+      sql: 'CREATE INDEX "ix_my_schema_events" ON "my.schema"."events" ("code")',
+    },
+    {
+      type: 'ADD_INDEX',
+      table: '"reports.daily"',
+      sql: 'CREATE INDEX "ix_reports_daily" ON "reports.daily" ("code")',
+    },
+    {
+      type: 'ADD_INDEX',
+      table: 'analytics.events',
+      sql: 'CREATE INDEX "ix_""quoted""_``bt``" ON "analytics"."events" ("code")',
+    },
+  ], 'postgres');
+
+  assert.equal(
+    dottedDown,
+    [
+      'DROP INDEX "analytics"."ix_""quoted""_``bt``"',
+      'DROP INDEX "ix_reports_daily"',
+      'DROP INDEX "my.schema"."ix_my_schema_events"',
+      'DROP INDEX "analytics"."ix_events_v2"',
+    ].join(';\n'),
+  );
+
+  const typeOnlyDown = buildDownMigrationSql([
+    {
+      type: 'ALTER_COLUMN',
+      table: 'analytics.events',
+      column: 'code',
+      sql: 'ALTER TABLE "analytics"."events" ALTER COLUMN "code" TYPE VARCHAR(80)',
+      previousSqlType: 'VARCHAR(64)',
+      previousNullable: false,
+    },
+  ], 'postgres');
+  assert.equal(typeOnlyDown, 'ALTER TABLE "analytics"."events" ALTER COLUMN "code" TYPE VARCHAR(64)');
+
+  const nullableOnlyDown = buildDownMigrationSql([
+    {
+      type: 'ALTER_COLUMN',
+      table: 'analytics.events',
+      column: 'note',
+      sql: 'ALTER TABLE "analytics"."events" ALTER COLUMN "note" SET NOT NULL',
+      previousSqlType: 'VARCHAR(255)',
+      previousNullable: true,
+    },
+  ], 'postgres');
+  assert.equal(nullableOnlyDown, 'ALTER TABLE "analytics"."events" ALTER COLUMN "note" DROP NOT NULL');
+
+  const fallbackBothDown = buildDownMigrationSql([
+    {
+      type: 'ALTER_COLUMN',
+      table: 'analytics.events',
+      column: 'label',
+      sql: 'ALTER TABLE "analytics"."events" ALTER COLUMN "label" SET DATA TYPE TEXT',
+      previousSqlType: 'VARCHAR(160)',
+      previousNullable: true,
+    },
+  ], 'postgres');
+  assert.equal(
+    fallbackBothDown,
+    [
+      'ALTER TABLE "analytics"."events" ALTER COLUMN "label" TYPE VARCHAR(160)',
+      'ALTER TABLE "analytics"."events" ALTER COLUMN "label" DROP NOT NULL',
+    ].join(';\n'),
+  );
+});
