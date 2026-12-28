@@ -476,10 +476,30 @@ namespace An5Orm
             return false;
         }
 
-        public static bool IsVectorConnectionString(string connectionString)
+        public static string DetectVectorProvider(string connectionString)
         {
             var cs = (connectionString ?? "").Trim().ToLowerInvariant();
-            return cs.StartsWith("nbase:") || cs.StartsWith("nbase+http:") || cs.StartsWith("nbase+https:");
+            foreach (var p in new[] { "nbase", "qdrant", "chroma", "pinecone", "weaviate", "milvus" })
+            {
+                if (cs.StartsWith(p + ":", StringComparison.Ordinal)
+                    || cs.StartsWith(p + "+http:", StringComparison.Ordinal)
+                    || cs.StartsWith(p + "+https:", StringComparison.Ordinal))
+                    return p;
+            }
+            return null;
+        }
+
+        public static bool IsVectorConnectionString(string connectionString)
+            => DetectVectorProvider(connectionString) != null;
+
+        public static IVectorStoreProvider CreateVectorStore(string connectionString, HttpClient httpClient = null)
+        {
+            var provider = DetectVectorProvider(connectionString);
+            if (provider == null)
+                throw new ArgumentException($"Unsupported vector connection string: {connectionString}");
+            if (provider == "nbase")
+                return NBaseVectorClient.FromConnectionString(connectionString, httpClient);
+            return HttpVectorStoreClient.FromConnectionString(connectionString, httpClient);
         }
 
         public static An5Dialect Detect(string connectionString)
@@ -2919,6 +2939,549 @@ ${(() => {
         }
     }
 
+    /// <summary>
+    /// Built-in REST client for Qdrant, Chroma, Pinecone, Weaviate, and Milvus external vector stores.
+    /// </summary>
+    public sealed class HttpVectorStoreClient : IVectorStoreProvider, IVectorCollectionLister
+    {
+        private readonly HttpClient _http;
+        private readonly string _token;
+        private readonly Dictionary<string, string> _chromaIds = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        public string Provider { get; }
+        public string Endpoint { get; }
+        public string Collection { get; }
+        public string Namespace { get; }
+        public string Tenant { get; }
+        public string Database { get; }
+        public string DbName { get; }
+        public string IdField { get; }
+        public string ModelField { get; }
+
+        public HttpVectorStoreClient(
+            string provider,
+            string endpoint,
+            string collection = "an5",
+            string namespaceName = null,
+            string tenant = "default_tenant",
+            string database = "default_database",
+            string dbName = null,
+            string token = null,
+            string idField = "an5Id",
+            string modelField = "an5Model",
+            int timeoutMs = 30000,
+            HttpClient httpClient = null)
+        {
+            Provider = (provider ?? "").Trim().ToLowerInvariant();
+            Endpoint = (endpoint ?? "http://localhost").TrimEnd('/');
+            Collection = string.IsNullOrWhiteSpace(collection)
+                ? (Provider == "weaviate" ? "An5Vector" : "an5")
+                : collection.Trim();
+            Namespace = string.IsNullOrWhiteSpace(namespaceName) ? null : namespaceName.Trim();
+            Tenant = string.IsNullOrWhiteSpace(tenant) ? "default_tenant" : tenant.Trim();
+            Database = string.IsNullOrWhiteSpace(database) ? "default_database" : database.Trim();
+            DbName = string.IsNullOrWhiteSpace(dbName) ? null : dbName.Trim();
+            IdField = string.IsNullOrWhiteSpace(idField) ? "an5Id" : idField.Trim();
+            ModelField = string.IsNullOrWhiteSpace(modelField) ? "an5Model" : modelField.Trim();
+            _token = token;
+            _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMilliseconds(timeoutMs > 0 ? timeoutMs : 30000) };
+        }
+
+        public static HttpVectorStoreClient FromConnectionString(string connStr, HttpClient httpClient = null)
+        {
+            var provider = An5Provider.DetectVectorProvider(connStr);
+            if (string.IsNullOrEmpty(provider) || provider == "nbase")
+                throw new ArgumentException($"Unsupported external vector connection string: {connStr}");
+
+            var raw = (connStr ?? "").Trim();
+            var colon = raw.IndexOf(':');
+            var schemePart = colon > 0 ? raw.Substring(0, colon).ToLowerInvariant() : provider;
+            var defaultScheme = provider == "pinecone" ? "https" : "http";
+            if (schemePart.EndsWith("+https", StringComparison.Ordinal)) defaultScheme = "https";
+            else if (schemePart.EndsWith("+http", StringComparison.Ordinal)) defaultScheme = "http";
+
+            var rest = colon >= 0 ? raw.Substring(colon + 1) : raw;
+            if (rest.StartsWith("//", StringComparison.Ordinal)) rest = rest.Substring(2);
+            var qIdx = rest.IndexOf('?');
+            var pathPart = qIdx >= 0 ? rest.Substring(0, qIdx) : rest;
+            var queryPart = qIdx >= 0 ? rest.Substring(qIdx + 1) : "";
+
+            var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(queryPart))
+            {
+                foreach (var pair in queryPart.Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    var k = eq >= 0 ? pair.Substring(0, eq) : pair;
+                    var v = eq >= 0 ? pair.Substring(eq + 1) : "";
+                    k = Uri.UnescapeDataString(k.Replace('+', ' ')).Trim();
+                    v = Uri.UnescapeDataString(v.Replace('+', ' ')).Trim();
+                    if (!string.IsNullOrEmpty(k) && !string.IsNullOrEmpty(v)) query[k] = v;
+                }
+            }
+
+            if (query.TryGetValue("ssl", out var ssl) && string.Equals(ssl, "true", StringComparison.OrdinalIgnoreCase)
+                || query.TryGetValue("tls", out var tls) && string.Equals(tls, "true", StringComparison.OrdinalIgnoreCase)
+                || query.TryGetValue("scheme", out var sch) && string.Equals(sch, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                defaultScheme = "https";
+            }
+
+            var trimmed = pathPart.Trim().TrimEnd('/');
+            string tailParam = null;
+            if (trimmed.Length > 0 && !trimmed.Contains("://", StringComparison.Ordinal))
+            {
+                var slash = trimmed.IndexOf('/');
+                if (slash >= 0)
+                {
+                    var decodedTail = Uri.UnescapeDataString(trimmed.Substring(slash + 1));
+                    tailParam = string.IsNullOrWhiteSpace(decodedTail) ? null : decodedTail.Trim();
+                    trimmed = trimmed.Substring(0, slash);
+                }
+            }
+
+            var fallbackHost = provider switch
+            {
+                "qdrant" => "localhost:6333",
+                "chroma" => "localhost:8000",
+                "pinecone" => "localhost",
+                "weaviate" => "localhost:8080",
+                "milvus" => "localhost:19530",
+                _ => "localhost",
+            };
+            var endpoint = trimmed.Length == 0
+                ? $"{defaultScheme}://{fallbackHost}"
+                : (trimmed.Contains("://", StringComparison.Ordinal) ? trimmed : $"{defaultScheme}://{trimmed}");
+
+            int timeoutMs = 30000;
+            if (query.TryGetValue("timeoutMs", out var msStr) && int.TryParse(msStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMs) && parsedMs > 0)
+                timeoutMs = parsedMs;
+
+            var col = query.TryGetValue("collection", out var colVal) ? colVal
+                : (query.TryGetValue("className", out var clsVal) ? clsVal
+                : (tailParam ?? (provider == "weaviate" ? "An5Vector" : "an5")));
+            var ns = query.TryGetValue("namespace", out var nsVal) ? nsVal : (provider == "pinecone" ? tailParam : null);
+            var token = query.TryGetValue("apiKey", out var ak) ? ak : (query.TryGetValue("token", out var tok) ? tok : null);
+            var tenant = query.TryGetValue("tenant", out var ten) ? ten : "default_tenant";
+            var database = query.TryGetValue("database", out var dbv) ? dbv : "default_database";
+            var dbName = query.TryGetValue("dbName", out var dbn) ? dbn : null;
+            var idField = query.TryGetValue("idField", out var idF) ? idF : "an5Id";
+            var modelField = query.TryGetValue("modelField", out var modF) ? modF : "an5Model";
+
+            return new HttpVectorStoreClient(provider, endpoint, col, ns, tenant, database, dbName, token, idField, modelField, timeoutMs, httpClient);
+        }
+
+        private async Task<JsonDocument> SendJsonAsync(HttpMethod method, string path, object body, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(method, Endpoint + path);
+            if (!string.IsNullOrEmpty(_token))
+            {
+                if (Provider == "qdrant" || Provider == "pinecone")
+                    req.Headers.TryAddWithoutValidation("api-key", _token);
+                else
+                    req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {_token}");
+            }
+            if (body != null)
+            {
+                req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            }
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"{Provider}: HTTP {(int)resp.StatusCode} on {path}: {text}", null, resp.StatusCode);
+            return string.IsNullOrWhiteSpace(text) ? JsonDocument.Parse("{}") : JsonDocument.Parse(text);
+        }
+
+        private static Dictionary<string, object> DeserializeObj(JsonElement obj)
+        {
+            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var p in obj.EnumerateObject()) dict[p.Name] = p.Value.Clone();
+            return dict;
+        }
+
+        private static string ReadJsonId(JsonElement el, string prop = "id")
+        {
+            if (!el.TryGetProperty(prop, out var idEl)) return "";
+            return idEl.ValueKind == JsonValueKind.String ? (idEl.GetString() ?? "") : idEl.GetRawText();
+        }
+
+        private static double SimilarityToDistance(double score, string distanceMetric)
+            => distanceMetric == "euclidean" ? score : (distanceMetric == "dot" ? -score : 1.0 - score);
+
+        private string ChromaBase()
+            => $"/api/v2/tenants/{Uri.EscapeDataString(Tenant)}/databases/{Uri.EscapeDataString(Database)}/collections";
+
+        private async Task<string> ResolveChromaIdAsync(string name, CancellationToken ct)
+        {
+            lock (_chromaIds)
+            {
+                if (_chromaIds.TryGetValue(name, out var cached)) return cached;
+            }
+            try
+            {
+                using var doc = await SendJsonAsync(HttpMethod.Get, $"{ChromaBase()}/{Uri.EscapeDataString(name)}", null, ct).ConfigureAwait(false);
+                if (doc.RootElement.TryGetProperty("id", out var idEl))
+                {
+                    var id = idEl.GetString() ?? name;
+                    lock (_chromaIds) { _chromaIds[name] = id; }
+                    return id;
+                }
+            }
+            catch { }
+            using var created = await SendJsonAsync(HttpMethod.Post, ChromaBase(), new { name, get_or_create = true }, ct).ConfigureAwait(false);
+            var cid = created.RootElement.TryGetProperty("id", out var cidEl) ? (cidEl.GetString() ?? name) : name;
+            lock (_chromaIds) { _chromaIds[name] = cid; }
+            return cid;
+        }
+
+        private static void EnsureMilvusOk(JsonDocument doc, string path)
+        {
+            if (doc.RootElement.TryGetProperty("code", out var codeEl) && codeEl.TryGetInt32(out var code) && code != 0 && code != 200)
+            {
+                var msg = doc.RootElement.TryGetProperty("message", out var msgEl) ? msgEl.GetString() : null;
+                throw new InvalidOperationException($"Milvus {path} failed (code {code}): {msg ?? "unknown error"}");
+            }
+        }
+
+        private static bool IsSafeGraphQLIdent(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || (i > 0 && ch >= '0' && ch <= '9');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        public async Task<Dictionary<string, object>> HealthAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                switch (Provider)
+                {
+                    case "qdrant":
+                        await SendJsonAsync(HttpMethod.Get, "/healthz", null, ct).ConfigureAwait(false);
+                        break;
+                    case "chroma":
+                        await SendJsonAsync(HttpMethod.Get, "/api/v2/heartbeat", null, ct).ConfigureAwait(false);
+                        break;
+                    case "pinecone":
+                        await SendJsonAsync(HttpMethod.Post, "/describe_index_stats", new { }, ct).ConfigureAwait(false);
+                        break;
+                    case "weaviate":
+                        await SendJsonAsync(HttpMethod.Get, "/v1/.well-known/ready", null, ct).ConfigureAwait(false);
+                        break;
+                    case "milvus":
+                    {
+                        object body = DbName == null ? (object)new { } : new { dbName = DbName };
+                        using var doc = await SendJsonAsync(HttpMethod.Post, "/v2/vectordb/collections/list", body, ct).ConfigureAwait(false);
+                        EnsureMilvusOk(doc, "/v2/vectordb/collections/list");
+                        break;
+                    }
+                    default:
+                        throw new InvalidOperationException($"Unsupported vector provider: {Provider}");
+                }
+                return new Dictionary<string, object> { ["ok"] = true, ["provider"] = Provider, ["endpoint"] = Endpoint, ["status"] = "ok" };
+            }
+            catch (Exception ex)
+            {
+                return new Dictionary<string, object> { ["ok"] = false, ["provider"] = Provider, ["endpoint"] = Endpoint, ["status"] = "error", ["error"] = ex.Message };
+            }
+        }
+
+        public async Task<List<string>> ListVectorCollectionsAsync(CancellationToken ct = default)
+        {
+            var names = new List<string>();
+            switch (Provider)
+            {
+                case "qdrant":
+                {
+                    using var doc = await SendJsonAsync(HttpMethod.Get, "/collections", null, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("result", out var res) && res.TryGetProperty("collections", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                            if (el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String)
+                            {
+                                var name = nEl.GetString()?.Trim();
+                                if (!string.IsNullOrEmpty(name)) names.Add(name);
+                            }
+                    }
+                    break;
+                }
+                case "chroma":
+                {
+                    using var doc = await SendJsonAsync(HttpMethod.Get, ChromaBase(), null, ct).ConfigureAwait(false);
+                    var arr = doc.RootElement.ValueKind == JsonValueKind.Array
+                        ? doc.RootElement
+                        : (doc.RootElement.TryGetProperty("collections", out var colEl) && colEl.ValueKind == JsonValueKind.Array ? colEl : default);
+                    if (arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            string raw = el.ValueKind == JsonValueKind.String ? el.GetString()
+                                : (el.ValueKind == JsonValueKind.Object && el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null);
+                            var trimmed = raw?.Trim();
+                            if (!string.IsNullOrEmpty(trimmed)) names.Add(trimmed);
+                        }
+                    }
+                    break;
+                }
+                case "pinecone":
+                {
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/describe_index_stats", new { }, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("namespaces", out var nsEl) && nsEl.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in nsEl.EnumerateObject())
+                        {
+                            var trimmed = prop.Name?.Trim();
+                            if (!string.IsNullOrEmpty(trimmed)) names.Add(trimmed);
+                        }
+                    }
+                    break;
+                }
+                case "weaviate":
+                {
+                    using var doc = await SendJsonAsync(HttpMethod.Get, "/v1/schema", null, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("classes", out var classes) && classes.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in classes.EnumerateArray())
+                        {
+                            string raw = el.TryGetProperty("class", out var cEl) && cEl.ValueKind == JsonValueKind.String ? cEl.GetString()
+                                : (el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null);
+                            var trimmed = raw?.Trim();
+                            if (!string.IsNullOrEmpty(trimmed)) names.Add(trimmed);
+                        }
+                    }
+                    break;
+                }
+                case "milvus":
+                {
+                    object body = DbName == null ? (object)new { } : new { dbName = DbName };
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/v2/vectordb/collections/list", body, ct).ConfigureAwait(false);
+                    EnsureMilvusOk(doc, "/v2/vectordb/collections/list");
+                    if (doc.RootElement.TryGetProperty("data", out var data))
+                    {
+                        var arr = data.ValueKind == JsonValueKind.Array ? data
+                            : (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("collections", out var cEl) && cEl.ValueKind == JsonValueKind.Array ? cEl : default);
+                        if (arr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var el in arr.EnumerateArray())
+                            {
+                                string raw = el.ValueKind == JsonValueKind.String ? el.GetString()
+                                    : (el.ValueKind == JsonValueKind.Object
+                                        ? (el.TryGetProperty("collectionName", out var cn) && cn.ValueKind == JsonValueKind.String ? cn.GetString()
+                                            : (el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null))
+                                        : null);
+                                var trimmed = raw?.Trim();
+                                if (!string.IsNullOrEmpty(trimmed)) names.Add(trimmed);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            return names;
+        }
+
+        public List<string> ListVectorCollections()
+            => ListVectorCollectionsAsync().GetAwaiter().GetResult();
+
+        public async Task<int> UpsertAsync(List<VectorRecord> records, string collection = null, string namespaceName = null, CancellationToken ct = default)
+        {
+            if (records == null || records.Count == 0) return 0;
+            var col = !string.IsNullOrWhiteSpace(collection) ? collection.Trim()
+                : (!string.IsNullOrWhiteSpace(namespaceName) ? namespaceName.Trim() : Collection);
+            switch (Provider)
+            {
+                case "qdrant":
+                {
+                    await SendJsonAsync(HttpMethod.Put, $"/collections/{Uri.EscapeDataString(col)}/points?wait=true",
+                        new { points = records.Select(v => new { id = v.Id, vector = v.Vector, payload = v.Metadata }) }, ct).ConfigureAwait(false);
+                    return records.Count;
+                }
+                case "chroma":
+                {
+                    var cid = await ResolveChromaIdAsync(col, ct).ConfigureAwait(false);
+                    await SendJsonAsync(HttpMethod.Post, $"{ChromaBase()}/{Uri.EscapeDataString(cid)}/upsert",
+                        new { ids = records.Select(v => v.Id), embeddings = records.Select(v => v.Vector), metadatas = records.Select(v => v.Metadata ?? new Dictionary<string, object>()) }, ct).ConfigureAwait(false);
+                    return records.Count;
+                }
+                case "pinecone":
+                {
+                    var ns = !string.IsNullOrWhiteSpace(namespaceName) ? namespaceName.Trim()
+                        : (!string.IsNullOrWhiteSpace(collection) ? collection.Trim() : Namespace);
+                    var vectors = records.Select(v => new { id = v.Id, values = v.Vector, metadata = v.Metadata });
+                    object body = string.IsNullOrEmpty(ns) ? (object)new { vectors } : new { vectors, @namespace = ns };
+                    await SendJsonAsync(HttpMethod.Post, "/vectors/upsert", body, ct).ConfigureAwait(false);
+                    return records.Count;
+                }
+                case "weaviate":
+                {
+                    await SendJsonAsync(HttpMethod.Post, "/v1/batch/objects",
+                        new { objects = records.Select(v => new { @class = col, id = v.Id, vector = v.Vector, properties = v.Metadata ?? new Dictionary<string, object>() }) }, ct).ConfigureAwait(false);
+                    return records.Count;
+                }
+                case "milvus":
+                {
+                    var rows = records.Select(v =>
+                    {
+                        var row = new Dictionary<string, object>();
+                        if (v.Metadata != null) foreach (var kv in v.Metadata) row[kv.Key] = kv.Value;
+                        row["id"] = v.Id;
+                        row["vector"] = v.Vector;
+                        return row;
+                    });
+                    object body = DbName == null ? (object)new { collectionName = col, data = rows } : new { collectionName = col, dbName = DbName, data = rows };
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/v2/vectordb/entities/upsert", body, ct).ConfigureAwait(false);
+                    EnsureMilvusOk(doc, "/v2/vectordb/entities/upsert");
+                    return records.Count;
+                }
+                default:
+                    throw new InvalidOperationException($"Unsupported vector provider: {Provider}");
+            }
+        }
+
+        public async Task<List<VectorSearchHit>> SearchAsync(VectorSearchRequest request, CancellationToken ct = default)
+        {
+            request ??= new VectorSearchRequest();
+            var vec = request.Vector ?? new List<double>();
+            var k = request.K > 0 ? request.K : 10;
+            var metric = string.IsNullOrWhiteSpace(request.DistanceMetric) ? "cosine" : request.DistanceMetric;
+            var col = !string.IsNullOrWhiteSpace(request.Collection) ? request.Collection.Trim()
+                : (!string.IsNullOrWhiteSpace(request.Namespace) ? request.Namespace.Trim() : Collection);
+            var hits = new List<VectorSearchHit>();
+
+            switch (Provider)
+            {
+                case "qdrant":
+                {
+                    var body = new Dictionary<string, object>
+                    {
+                        ["vector"] = vec,
+                        ["limit"] = k,
+                        ["with_payload"] = request.IncludeMetadata ?? true,
+                        ["with_vector"] = request.IncludeVectors,
+                    };
+                    if (request.Filter != null) body["filter"] = request.Filter;
+                    using var doc = await SendJsonAsync(HttpMethod.Post, $"/collections/{Uri.EscapeDataString(col)}/points/search", body, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("result", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var score = el.TryGetProperty("score", out var s) ? s.GetDouble() : 0.0;
+                            hits.Add(new VectorSearchHit
+                            {
+                                Id = ReadJsonId(el),
+                                Distance = SimilarityToDistance(score, metric),
+                                Metadata = el.TryGetProperty("payload", out var m) && m.ValueKind == JsonValueKind.Object ? DeserializeObj(m) : null,
+                            });
+                        }
+                    }
+                    break;
+                }
+                case "chroma":
+                {
+                    var cid = await ResolveChromaIdAsync(col, ct).ConfigureAwait(false);
+                    using var doc = await SendJsonAsync(HttpMethod.Post, $"{ChromaBase()}/{Uri.EscapeDataString(cid)}/query",
+                        new { query_embeddings = new[] { vec }, n_results = k, include = new[] { "distances", "metadatas" } }, ct).ConfigureAwait(false);
+                    if (!doc.RootElement.TryGetProperty("ids", out var ids) || ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() == 0) return hits;
+                    var idRow = ids[0];
+                    var distRow = doc.RootElement.TryGetProperty("distances", out var dEl) && dEl.ValueKind == JsonValueKind.Array && dEl.GetArrayLength() > 0 ? dEl[0] : default;
+                    var metaRow = doc.RootElement.TryGetProperty("metadatas", out var mEl) && mEl.ValueKind == JsonValueKind.Array && mEl.GetArrayLength() > 0 ? mEl[0] : default;
+                    for (int i = 0; i < idRow.GetArrayLength(); i++)
+                    {
+                        Dictionary<string, object> meta = null;
+                        if (metaRow.ValueKind == JsonValueKind.Array && i < metaRow.GetArrayLength() && metaRow[i].ValueKind == JsonValueKind.Object)
+                            meta = DeserializeObj(metaRow[i]);
+                        hits.Add(new VectorSearchHit
+                        {
+                            Id = idRow[i].ValueKind == JsonValueKind.String ? (idRow[i].GetString() ?? "") : idRow[i].GetRawText(),
+                            Distance = distRow.ValueKind == JsonValueKind.Array && i < distRow.GetArrayLength() ? distRow[i].GetDouble() : 0.0,
+                            Metadata = meta,
+                        });
+                    }
+                    break;
+                }
+                case "pinecone":
+                {
+                    var ns = !string.IsNullOrWhiteSpace(request.Namespace) ? request.Namespace.Trim()
+                        : (!string.IsNullOrWhiteSpace(request.Collection) ? request.Collection.Trim() : Namespace);
+                    var body = new Dictionary<string, object> { ["vector"] = vec, ["topK"] = k, ["includeMetadata"] = request.IncludeMetadata ?? true };
+                    if (!string.IsNullOrEmpty(ns)) body["namespace"] = ns;
+                    if (request.Filter != null) body["filter"] = request.Filter;
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/query", body, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("matches", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var score = el.TryGetProperty("score", out var s) ? s.GetDouble() : 0.0;
+                            hits.Add(new VectorSearchHit
+                            {
+                                Id = ReadJsonId(el),
+                                Distance = SimilarityToDistance(score, metric),
+                                Metadata = el.TryGetProperty("metadata", out var m) && m.ValueKind == JsonValueKind.Object ? DeserializeObj(m) : null,
+                            });
+                        }
+                    }
+                    break;
+                }
+                case "weaviate":
+                {
+                    if (!IsSafeGraphQLIdent(col) || !IsSafeGraphQLIdent(IdField) || !IsSafeGraphQLIdent(ModelField))
+                        throw new ArgumentException("Weaviate className, idField, and modelField must be valid GraphQL identifiers.");
+                    var vecJson = JsonSerializer.Serialize(vec);
+                    var gql = $"{{ Get {{ {col}(nearVector: {{ vector: {vecJson} }}, limit: {k}) {{ {IdField} {ModelField} _additional {{ id distance }} }} }} }}";
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/v1/graphql", new { query = gql }, ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("data", out var data)
+                        && data.TryGetProperty("Get", out var get)
+                        && get.TryGetProperty(col, out var arr)
+                        && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var add = el.TryGetProperty("_additional", out var addEl) && addEl.ValueKind == JsonValueKind.Object ? addEl : default;
+                            var id = add.ValueKind == JsonValueKind.Object && add.TryGetProperty("id", out var idEl)
+                                ? (idEl.ValueKind == JsonValueKind.String ? (idEl.GetString() ?? "") : idEl.GetRawText())
+                                : "";
+                            var dist = add.ValueKind == JsonValueKind.Object && add.TryGetProperty("distance", out var d) ? d.GetDouble() : 0.0;
+                            var meta = DeserializeObj(el);
+                            meta.Remove("_additional");
+                            hits.Add(new VectorSearchHit { Id = id, Distance = dist, Metadata = meta });
+                        }
+                    }
+                    break;
+                }
+                case "milvus":
+                {
+                    object body = DbName == null
+                        ? (object)new { collectionName = col, data = new[] { vec }, limit = k, outputFields = new[] { "*" } }
+                        : new { collectionName = col, data = new[] { vec }, limit = k, outputFields = new[] { "*" }, dbName = DbName };
+                    using var doc = await SendJsonAsync(HttpMethod.Post, "/v2/vectordb/entities/search", body, ct).ConfigureAwait(false);
+                    EnsureMilvusOk(doc, "/v2/vectordb/entities/search");
+                    if (doc.RootElement.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var id = ReadJsonId(el);
+                            var dist = el.TryGetProperty("distance", out var d) ? d.GetDouble() : 0.0;
+                            var meta = DeserializeObj(el);
+                            meta.Remove("id");
+                            meta.Remove("distance");
+                            meta.Remove("vector");
+                            hits.Add(new VectorSearchHit { Id = id, Distance = dist, Metadata = meta });
+                        }
+                    }
+                    break;
+                }
+                default:
+                    throw new InvalidOperationException($"Unsupported vector provider: {Provider}");
+            }
+            return hits;
+        }
+    }
+
     public class An5DbContext
     {
         public string ConnectionString { get; }
@@ -2937,7 +3500,7 @@ ${(() => {
             ConnectionString = connectionString ?? An5Config.ConnectionString;
             if (An5Provider.IsVectorConnectionString(ConnectionString))
             {
-                VectorStore = NBaseVectorClient.FromConnectionString(ConnectionString);
+                VectorStore = An5Provider.CreateVectorStore(ConnectionString);
                 VectorStoreOnly = true;
                 Dialect = An5Dialect.Mssql;
             }
@@ -2974,7 +3537,7 @@ ${(() => {
             ConnectionString = connectionString ?? "";
             if (An5Provider.IsVectorConnectionString(ConnectionString))
             {
-                VectorStore = NBaseVectorClient.FromConnectionString(ConnectionString, httpClient);
+                VectorStore = An5Provider.CreateVectorStore(ConnectionString, httpClient);
                 VectorStoreOnly = true;
                 Dialect = An5Dialect.Mssql;
             }
@@ -3013,6 +3576,11 @@ ${(() => {
             }
             if (VectorStore is NBaseVectorClient nbaseClient && !string.IsNullOrWhiteSpace(nbaseClient.Collection))
                 return new List<string> { nbaseClient.Collection.Trim() };
+            if (VectorStore is HttpVectorStoreClient httpStore)
+            {
+                var fallback = httpStore.Provider == "pinecone" ? httpStore.Namespace : httpStore.Collection;
+                if (!string.IsNullOrWhiteSpace(fallback)) return new List<string> { fallback.Trim() };
+            }
             return new List<string>();
         }
 
@@ -3134,7 +3702,7 @@ ${(() => {
             if (An5Provider.IsVectorConnectionString(ConnectionString))
             {
                 if (_context == null)
-                    _localVectorStore = NBaseVectorClient.FromConnectionString(ConnectionString);
+                    _localVectorStore = An5Provider.CreateVectorStore(ConnectionString);
                 Dialect = An5Dialect.Mssql;
                 TableName = An5Provider.TableName(tableName, Dialect);
             }

@@ -1391,6 +1391,8 @@ view ActiveDocument {
   assertIncludes(goClient, 'func (c *An5DbContext) ListVectorCollections(ctx context.Context) ([]string, error)');
   assertIncludes(goClient, 'func (c *NBaseVectorClient) ListVectorCollections(ctx context.Context) ([]string, error)');
   assertIncludes(goClient, 'type NBaseVectorClient struct');
+  assertIncludes(goClient, 'type HttpVectorStoreClient struct');
+  assertIncludes(goClient, 'func NewHttpVectorStore(');
   assertIncludes(goClient, 'SearchHybrid(');
 
   const dotnetDir = path.join(tmpRoot, 'vec-dotnet');
@@ -1398,6 +1400,8 @@ view ActiveDocument {
   const dotnetCtx = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
   assertIncludes(dotnetCtx, 'public interface IVectorCollectionLister');
   assertIncludes(dotnetCtx, 'public sealed class NBaseVectorClient');
+  assertIncludes(dotnetCtx, 'public sealed class HttpVectorStoreClient');
+  assertIncludes(dotnetCtx, 'public static IVectorStoreProvider CreateVectorStore(');
   assertIncludes(dotnetCtx, 'public async Task<List<string>> ListVectorCollectionsAsync(');
   assertIncludes(dotnetCtx, 'public List<string> ListVectorCollections()');
   assertIncludes(dotnetCtx, 'public int IndexVectors(');
