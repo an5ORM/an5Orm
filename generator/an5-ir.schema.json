@@ -13,7 +13,7 @@
     },
     "provider": {
       "type": "string",
-      "enum": ["mssql", "postgres", "mysql", "sqlite"]
+      "enum": ["mssql", "postgres", "mysql", "sqlite", "googlesheets"]
     },
     "models": {
       "type": "array",
