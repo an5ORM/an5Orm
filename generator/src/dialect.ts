@@ -15,7 +15,7 @@
  */
 import { Provider } from './field-types';
 
-function splitQualifiedParts(raw: string): string[] {
+export function splitQualifiedParts(raw: string): string[] {
   const input = raw.trim();
   if (!input) return [];
   const parts: string[] = [];

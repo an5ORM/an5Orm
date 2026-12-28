@@ -7,7 +7,7 @@
  * without spawning a full CLI environment.
  */
 import { attributeArgs, splitSchemaLines, unquote } from './generator/src/attributes';
-import { dialectFor } from './generator/src/dialect';
+import { dialectFor, splitQualifiedParts } from './generator/src/dialect';
 import { Provider } from './generator/src/field-types';
 
 export interface CleanupDatabase {
@@ -76,10 +76,8 @@ export function parseCleanupOptions(args: readonly string[]): { preview: boolean
  * `public.users` and `users` identically.
  */
 export function cleanupObjectIdentity(raw: string, defaultSchema?: string): string {
-  const cleaned = raw
-    .replace(/["`]/g, '')
-    .split('.')
-    .map((part) => part.trim().replace(/^\[|\]$/g, '').toLowerCase())
+  const cleaned = splitQualifiedParts(raw)
+    .map((part) => part.trim().toLowerCase())
     .filter(Boolean);
 
   if (cleaned.length > 1 && cleaned[0] === 'dbo' && (!defaultSchema || defaultSchema.toLowerCase() === 'dbo')) {
@@ -92,10 +90,8 @@ export function cleanupObjectIdentity(raw: string, defaultSchema?: string): stri
 }
 
 function bareObjectName(raw: string): string {
-  const parts = raw
-    .replace(/["`]/g, '')
-    .split('.')
-    .map((part) => part.trim().replace(/^\[|\]$/g, ''))
+  const parts = splitQualifiedParts(raw)
+    .map((part) => part.trim())
     .filter(Boolean);
   return (parts[parts.length - 1] ?? raw).toLowerCase();
 }
@@ -128,12 +124,31 @@ export function declaredCleanupObjects(
     current = null;
   };
 
-  for (const rawLine of splitSchemaLines(schemaText)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('//')) continue;
+  let braceDepth = 0;
+  let inBlockComment = false;
 
-    const start = /^(model|view)\s+(\w+)\s*\{/.exec(line);
-    if (start) {
+  for (const rawLine of splitSchemaLines(schemaText)) {
+    let trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('//')) continue;
+    if (inBlockComment) {
+      const endComment = trimmed.indexOf('*/');
+      if (endComment === -1) continue;
+      trimmed = trimmed.slice(endComment + 2).trim();
+      inBlockComment = false;
+      if (!trimmed) continue;
+    }
+    if (trimmed.startsWith('/*')) {
+      const endComment = trimmed.indexOf('*/', 2);
+      if (endComment === -1) {
+        inBlockComment = true;
+        continue;
+      }
+      trimmed = trimmed.slice(endComment + 2).trim();
+      if (!trimmed) continue;
+    }
+
+    const start = /^(model|view)\s+(\w+)\s*\{(.*)/.exec(trimmed);
+    if (start && braceDepth === 0) {
       flushCurrent();
       const kind = start[1] as 'model' | 'view';
       const blockName = start[2] ?? '';
@@ -141,16 +156,19 @@ export function declaredCleanupObjects(
         kind,
         name: blockName.toLowerCase() + 's',
       };
+      const remainder = start[3] ?? '';
+      const mapArg = unquote(attributeArgs(remainder, '@@map'));
+      if (mapArg) current.name = mapArg.trim();
+      const schemaArg = unquote(attributeArgs(remainder, '@@schema'));
+      if (schemaArg !== undefined) current.schema = schemaArg.trim();
+      const { open, close } = countBracesOutsideStrings(trimmed);
+      braceDepth = Math.max(0, open - close);
+      if (braceDepth === 0) flushCurrent();
       continue;
     }
 
-    if (line === '}') {
-      flushCurrent();
-      continue;
-    }
-
-    if (line.startsWith('@@map')) {
-      const mapped = unquote(attributeArgs(line, '@@map'));
+    if (trimmed.startsWith('@@map')) {
+      const mapped = unquote(attributeArgs(trimmed, '@@map'));
       if (mapped) {
         if (current) {
           current.name = mapped.trim();
@@ -159,19 +177,51 @@ export function declaredCleanupObjects(
           tables.add(cleanupObjectIdentity(mapped.trim(), defaultSchema));
         }
       }
-      continue;
-    }
-
-    if (current && line.startsWith('@@schema')) {
-      const declared = unquote(attributeArgs(line, '@@schema'));
+    } else if (current && trimmed.startsWith('@@schema')) {
+      const declared = unquote(attributeArgs(trimmed, '@@schema'));
       if (declared !== undefined) {
         current.schema = declared.trim();
+      }
+    }
+
+    if (current) {
+      const { open, close } = countBracesOutsideStrings(trimmed);
+      braceDepth = Math.max(0, braceDepth + open - close);
+      if (braceDepth === 0) {
+        flushCurrent();
       }
     }
   }
 
   flushCurrent();
   return { tables, views };
+}
+
+function countBracesOutsideStrings(line: string): { open: number; close: number } {
+  let open = 0;
+  let close = 0;
+  let inQuote = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuote) {
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') inQuote = false;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === '"') {
+      inQuote = true;
+      continue;
+    }
+    if (ch === '{') open += 1;
+    else if (ch === '}') close += 1;
+  }
+  return { open, close };
 }
 
 export async function resolveDefaultSchema(provider: Provider, db: CleanupDatabase): Promise<string> {
@@ -221,8 +271,8 @@ export async function listDatabaseObjects(
     const tableRows = await db.query<{ name: string }>(`
       SELECT
         CASE
-          WHEN schemaname = current_schema() THEN tablename
-          ELSE schemaname || '.' || tablename
+          WHEN schemaname = current_schema() THEN quote_ident(tablename)
+          ELSE quote_ident(schemaname) || '.' || quote_ident(tablename)
         END AS name
       FROM pg_tables
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
@@ -234,8 +284,8 @@ export async function listDatabaseObjects(
     const viewRows = await db.query<{ name: string }>(`
       SELECT
         CASE
-          WHEN schemaname = current_schema() THEN viewname
-          ELSE schemaname || '.' || viewname
+          WHEN schemaname = current_schema() THEN quote_ident(viewname)
+          ELSE quote_ident(schemaname) || '.' || quote_ident(viewname)
         END AS name
       FROM pg_views
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
@@ -325,12 +375,12 @@ export async function listForeignKeyEdges(
       SELECT
         con.conname AS "constraintName",
         CASE
-          WHEN pn.nspname = current_schema() THEN pt.relname
-          ELSE pn.nspname || '.' || pt.relname
+          WHEN pn.nspname = current_schema() THEN quote_ident(pt.relname)
+          ELSE quote_ident(pn.nspname) || '.' || quote_ident(pt.relname)
         END AS "parentTable",
         CASE
-          WHEN rn.nspname = current_schema() THEN rt.relname
-          ELSE rn.nspname || '.' || rt.relname
+          WHEN rn.nspname = current_schema() THEN quote_ident(rt.relname)
+          ELSE quote_ident(rn.nspname) || '.' || quote_ident(rt.relname)
         END AS "referencedTable"
       FROM pg_constraint con
       JOIN pg_class pt ON pt.oid = con.conrelid

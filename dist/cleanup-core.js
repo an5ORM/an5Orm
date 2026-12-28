@@ -44,10 +44,8 @@ function parseCleanupOptions(args) {
  * `public.users` and `users` identically.
  */
 function cleanupObjectIdentity(raw, defaultSchema) {
-    const cleaned = raw
-        .replace(/["`]/g, '')
-        .split('.')
-        .map((part) => part.trim().replace(/^\[|\]$/g, '').toLowerCase())
+    const cleaned = (0, dialect_1.splitQualifiedParts)(raw)
+        .map((part) => part.trim().toLowerCase())
         .filter(Boolean);
     if (cleaned.length > 1 && cleaned[0] === 'dbo' && (!defaultSchema || defaultSchema.toLowerCase() === 'dbo')) {
         cleaned.shift();
@@ -58,10 +56,8 @@ function cleanupObjectIdentity(raw, defaultSchema) {
     return cleaned.join('.');
 }
 function bareObjectName(raw) {
-    const parts = raw
-        .replace(/["`]/g, '')
-        .split('.')
-        .map((part) => part.trim().replace(/^\[|\]$/g, ''))
+    const parts = (0, dialect_1.splitQualifiedParts)(raw)
+        .map((part) => part.trim())
         .filter(Boolean);
     return (parts[parts.length - 1] ?? raw).toLowerCase();
 }
@@ -89,12 +85,33 @@ function declaredCleanupObjects(schemaText, defaultSchema) {
         }
         current = null;
     };
+    let braceDepth = 0;
+    let inBlockComment = false;
     for (const rawLine of (0, attributes_1.splitSchemaLines)(schemaText)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('//'))
+        let trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('//'))
             continue;
-        const start = /^(model|view)\s+(\w+)\s*\{/.exec(line);
-        if (start) {
+        if (inBlockComment) {
+            const endComment = trimmed.indexOf('*/');
+            if (endComment === -1)
+                continue;
+            trimmed = trimmed.slice(endComment + 2).trim();
+            inBlockComment = false;
+            if (!trimmed)
+                continue;
+        }
+        if (trimmed.startsWith('/*')) {
+            const endComment = trimmed.indexOf('*/', 2);
+            if (endComment === -1) {
+                inBlockComment = true;
+                continue;
+            }
+            trimmed = trimmed.slice(endComment + 2).trim();
+            if (!trimmed)
+                continue;
+        }
+        const start = /^(model|view)\s+(\w+)\s*\{(.*)/.exec(trimmed);
+        if (start && braceDepth === 0) {
             flushCurrent();
             const kind = start[1];
             const blockName = start[2] ?? '';
@@ -102,14 +119,21 @@ function declaredCleanupObjects(schemaText, defaultSchema) {
                 kind,
                 name: blockName.toLowerCase() + 's',
             };
+            const remainder = start[3] ?? '';
+            const mapArg = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(remainder, '@@map'));
+            if (mapArg)
+                current.name = mapArg.trim();
+            const schemaArg = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(remainder, '@@schema'));
+            if (schemaArg !== undefined)
+                current.schema = schemaArg.trim();
+            const { open, close } = countBracesOutsideStrings(trimmed);
+            braceDepth = Math.max(0, open - close);
+            if (braceDepth === 0)
+                flushCurrent();
             continue;
         }
-        if (line === '}') {
-            flushCurrent();
-            continue;
-        }
-        if (line.startsWith('@@map')) {
-            const mapped = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(line, '@@map'));
+        if (trimmed.startsWith('@@map')) {
+            const mapped = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(trimmed, '@@map'));
             if (mapped) {
                 if (current) {
                     current.name = mapped.trim();
@@ -119,17 +143,54 @@ function declaredCleanupObjects(schemaText, defaultSchema) {
                     tables.add(cleanupObjectIdentity(mapped.trim(), defaultSchema));
                 }
             }
-            continue;
         }
-        if (current && line.startsWith('@@schema')) {
-            const declared = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(line, '@@schema'));
+        else if (current && trimmed.startsWith('@@schema')) {
+            const declared = (0, attributes_1.unquote)((0, attributes_1.attributeArgs)(trimmed, '@@schema'));
             if (declared !== undefined) {
                 current.schema = declared.trim();
+            }
+        }
+        if (current) {
+            const { open, close } = countBracesOutsideStrings(trimmed);
+            braceDepth = Math.max(0, braceDepth + open - close);
+            if (braceDepth === 0) {
+                flushCurrent();
             }
         }
     }
     flushCurrent();
     return { tables, views };
+}
+function countBracesOutsideStrings(line) {
+    let open = 0;
+    let close = 0;
+    let inQuote = false;
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (inQuote) {
+            if (ch === '\\')
+                escaped = true;
+            else if (ch === '"')
+                inQuote = false;
+            continue;
+        }
+        if (ch === '/' && line[i + 1] === '/')
+            break;
+        if (ch === '"') {
+            inQuote = true;
+            continue;
+        }
+        if (ch === '{')
+            open += 1;
+        else if (ch === '}')
+            close += 1;
+    }
+    return { open, close };
 }
 async function resolveDefaultSchema(provider, db) {
     if (provider === 'mssql')
@@ -175,8 +236,8 @@ async function listDatabaseObjects(provider, db) {
         const tableRows = await db.query(`
       SELECT
         CASE
-          WHEN schemaname = current_schema() THEN tablename
-          ELSE schemaname || '.' || tablename
+          WHEN schemaname = current_schema() THEN quote_ident(tablename)
+          ELSE quote_ident(schemaname) || '.' || quote_ident(tablename)
         END AS name
       FROM pg_tables
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
@@ -188,8 +249,8 @@ async function listDatabaseObjects(provider, db) {
         const viewRows = await db.query(`
       SELECT
         CASE
-          WHEN schemaname = current_schema() THEN viewname
-          ELSE schemaname || '.' || viewname
+          WHEN schemaname = current_schema() THEN quote_ident(viewname)
+          ELSE quote_ident(schemaname) || '.' || quote_ident(viewname)
         END AS name
       FROM pg_views
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
@@ -269,12 +330,12 @@ async function listForeignKeyEdges(provider, db, tablesToDrop) {
       SELECT
         con.conname AS "constraintName",
         CASE
-          WHEN pn.nspname = current_schema() THEN pt.relname
-          ELSE pn.nspname || '.' || pt.relname
+          WHEN pn.nspname = current_schema() THEN quote_ident(pt.relname)
+          ELSE quote_ident(pn.nspname) || '.' || quote_ident(pt.relname)
         END AS "parentTable",
         CASE
-          WHEN rn.nspname = current_schema() THEN rt.relname
-          ELSE rn.nspname || '.' || rt.relname
+          WHEN rn.nspname = current_schema() THEN quote_ident(rt.relname)
+          ELSE quote_ident(rn.nspname) || '.' || quote_ident(rt.relname)
         END AS "referencedTable"
       FROM pg_constraint con
       JOIN pg_class pt ON pt.oid = con.conrelid

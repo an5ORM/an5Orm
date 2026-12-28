@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.splitQualifiedParts = splitQualifiedParts;
 exports.sqlLiteral = sqlLiteral;
 exports.viewSqlBody = viewSqlBody;
 exports.normalizeViewSql = normalizeViewSql;

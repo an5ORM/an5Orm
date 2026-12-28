@@ -77,6 +77,28 @@ test('declaredCleanupObjects and cleanupObjectIdentity normalize @@map and @@sch
   assert.equal(isReservedInternalTable('dbo._an5_migrations'), true);
   assert.equal(isReservedInternalTable('sqlite_sequence'), true);
   assert.equal(isReservedInternalTable('widgets'), false);
+
+  // Quoted dotted identifiers and inline/block-commented schema blocks
+  assert.equal(cleanupObjectIdentity('"my.schema"."events.v2"', 'public'), 'my.schema.events.v2');
+  assert.equal(cleanupObjectIdentity('"public"."events.v2"', 'public'), 'events.v2');
+
+  const edgeSchema = `
+    /*
+      model CommentedOut { id Int @id }
+    */
+    model ConfigItem { id Int @id @@map("config.items") @@schema("ops.core") }
+    model Payload {
+      id   Int    @id
+      body String @default("{}")
+      @@map("payloads")
+    }
+    model AfterPayload {
+      id Int @id
+      @@map("after_payloads")
+    }
+  `;
+  const edge = declaredCleanupObjects(edgeSchema, 'public');
+  assert.deepEqual(Array.from(edge.tables).sort(), ['after_payloads', 'ops.core.config.items', 'payloads']);
 });
 
 test('orderTablesForDrop orders child tables before referenced parents and survives cycles', () => {

@@ -14,6 +14,7 @@
  * on the builders below.
  */
 import { Provider } from './field-types';
+export declare function splitQualifiedParts(raw: string): string[];
 /**
  * A single-quoted SQL string literal.
  *
