@@ -113,6 +113,25 @@ test('PostgreSQL defaults, sequences, and type casts map to .an5 @default attrib
   assert.equal(stripPostgresTypeCast("'a::b'::text"), "'a::b'");
   assert.equal(stripPostgresTypeCast("('draft'::bpchar)"), "'draft'");
   assert.equal(stripPostgresTypeCast('(0)::numeric'), '0');
+  assert.equal(stripPostgresTypeCast('(1) + (2)'), '(1) + (2)');
+  assert.equal(stripPostgresTypeCast('((1) + (2))'), '(1) + (2)');
+  assert.equal(stripPostgresTypeCast("('a'::text) || ('b'::text)"), "('a'::text) || ('b'::text)");
+  assert.equal(stripPostgresTypeCast("('a)b'::text)"), "'a)b'");
+  assert.equal(stripPostgresTypeCast('((((-1)::numeric(10,2))::integer))'), '-1');
+  assert.equal(stripPostgresTypeCast("'active'::public.order_status"), "'active'");
+
+  assert.deepEqual(
+    defaultAttributeForColumn({ defaultValue: '((((-1)::numeric(10,2))::integer))', dataType: 'integer', provider: 'postgres' }),
+    { isAutoIncrement: false, attribute: '@default(-1)' },
+  );
+  assert.deepEqual(
+    defaultAttributeForColumn({ defaultValue: "('a)b'::text)", dataType: 'text', provider: 'postgres' }),
+    { isAutoIncrement: false, attribute: '@default("a)b")' },
+  );
+  assert.deepEqual(
+    defaultAttributeForColumn({ defaultValue: '((1) + (2))', dataType: 'integer', provider: 'postgres' }),
+    { isAutoIncrement: false, attribute: '' },
+  );
 
   assert.deepEqual(
     defaultAttributeForColumn({ defaultValue: null, dataType: 'integer', isIdentity: true, provider: 'postgres' }),

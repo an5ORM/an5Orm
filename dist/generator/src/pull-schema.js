@@ -305,16 +305,47 @@ function hasClosedSingleQuotes(text) {
     }
     return !inQuotes;
 }
-/** Strips outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
+function unwrapOuterParens(text) {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('(') || !trimmed.endsWith(')'))
+        return trimmed;
+    let depth = 0;
+    let inQuotes = false;
+    for (let i = 0; i < trimmed.length; i++) {
+        const ch = trimmed[i];
+        if (ch === "'") {
+            if (inQuotes && trimmed[i + 1] === "'") {
+                i++;
+            }
+            else {
+                inQuotes = !inQuotes;
+            }
+            continue;
+        }
+        if (inQuotes)
+            continue;
+        if (ch === '(') {
+            depth++;
+        }
+        else if (ch === ')') {
+            depth--;
+            if (depth === 0 && i < trimmed.length - 1) {
+                return trimmed;
+            }
+        }
+    }
+    return depth === 0 ? trimmed.slice(1, -1).trim() : trimmed;
+}
+/** Strips matched outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
 function stripPostgresTypeCast(raw) {
     let current = raw.trim();
-    for (let i = 0; i < 4; i++) {
-        const unwrapped = current.replace(/^\(+(.*?)\)+$/, '$1').trim();
+    while (true) {
+        const unwrapped = unwrapOuterParens(current);
         if (unwrapped !== current) {
             current = unwrapped;
             continue;
         }
-        const castMatch = current.match(/^(.*)::[A-Za-z_][A-Za-z0-9_ ]*(?:\([^)]*\))?(?:\[\])?$/);
+        const castMatch = current.match(/^(.*)::(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_ ]*(?:\([^)]*\))?(?:\[\])?$/);
         if (!castMatch)
             break;
         const prefix = castMatch[1].trim();
@@ -322,7 +353,7 @@ function stripPostgresTypeCast(raw) {
             break;
         current = prefix;
     }
-    return current.replace(/^\(+(.*?)\)+$/, '$1').trim();
+    return current;
 }
 const NUMERIC_DEFAULT_TYPES = new Set([
     'int',

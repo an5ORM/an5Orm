@@ -54,7 +54,7 @@ export declare function mysqlTypeForColumn(col: Pick<PulledColumn, 'dataType' | 
 export declare function columnTypeForProvider(col: PulledColumn, provider?: Provider): string;
 /** True when a PostgreSQL default is a `nextval(...)` sequence for an integer column (`SERIAL`). */
 export declare function isPostgresSequenceDefault(defaultValue: string | null | undefined, dataType: string): boolean;
-/** Strips outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
+/** Strips matched outer parentheses and trailing PostgreSQL `::type` casts outside string literals. */
 export declare function stripPostgresTypeCast(raw: string): string;
 /** Formats the `@default(...)` attribute for an introspected column. */
 export declare function defaultAttributeForColumn(input: {
