@@ -75,14 +75,14 @@ async function push() {
     }
     let dryRunCount = 0;
     const runApply = (runner) => (0, push_apply_1.applySchema)(models, dialect, {
-        query: async (sql) => runner.$queryRawUnsafe(sql),
+        query: async (sql) => runner.exec(sql),
         execute: async (sql) => {
             if (dryRun) {
                 dryRunCount++;
                 console.log(`[dry-run] ${sql}`);
                 return;
             }
-            await runner.$executeRawUnsafe(sql);
+            await runner._executeRaw(sql);
         },
         log: (message) => console.log(message),
     }, views);
