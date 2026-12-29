@@ -302,6 +302,7 @@ async function main() {
     runMigrationCli(idxWorkspace, connectionString, 'rollback', '1');
     assert.deepStrictEqual(await pgArtifacts(schema, idxTable), []);
     assert.deepStrictEqual(await pgArtifacts(extraSchema, extraTable), []);
+    fs.unlinkSync(path.join(idxWorkspace, 'migrations', idxFiles()[1]));
 
     // Schema-qualified PostgreSQL view creation, replacement, in-sync diff, and rollback to prior SQL.
     const viewName = `pgactive_${suffix}`;

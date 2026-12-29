@@ -362,6 +362,8 @@ async function getExistingViews() {
       SELECT quote_ident(schemaname) || '.' || quote_ident(viewname) AS name
       FROM pg_views
       WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+        AND schemaname NOT LIKE 'pg_toast%'
+        AND schemaname NOT LIKE 'pg_temp_%'
       ORDER BY schemaname, viewname
     `);
         return rows.map(row => row.name);
