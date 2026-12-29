@@ -302,6 +302,59 @@ async function main() {
     runMigrationCli(idxWorkspace, connectionString, 'rollback', '1');
     assert.deepStrictEqual(await pgArtifacts(schema, idxTable), []);
     assert.deepStrictEqual(await pgArtifacts(extraSchema, extraTable), []);
+
+    // Schema-qualified PostgreSQL view creation, replacement, in-sync diff, and rollback to prior SQL.
+    const viewName = `pgactive_${suffix}`;
+    const writeViewSchema = (threshold) => fs.writeFileSync(path.join(idxWorkspace, 'schema', 'Indexed.an5'), [
+      'model PgLiveIndexed {',
+      '  id    INTEGER       @id',
+      '  email VARCHAR(255)',
+      '  score INTEGER       @default(0)',
+      '  note  VARCHAR(255)?',
+      `  @@map("${idxTable}")`,
+      '}',
+      '',
+      'model PgExtraSchemaIndexed {',
+      '  id    INTEGER @id',
+      '  score INTEGER @default(0)',
+      `  @@map("${extraTable}")`,
+      `  @@schema("${extraSchema}")`,
+      '}',
+      '',
+      'view PgExtraActiveView {',
+      '  id    INTEGER',
+      '  score INTEGER',
+      `  @@map("${viewName}")`,
+      `  @@schema("${extraSchema}")`,
+      `  @@sql("SELECT id, score FROM ${extraSchema}.${extraTable} WHERE score > ${threshold}")`,
+      '}',
+      '',
+    ].join('\n'));
+
+    writeViewSchema(0);
+    runMigrationCli(idxWorkspace, connectionString, 'generate');
+    assert.strictEqual(idxFiles().length, 2);
+    runMigrationCli(idxWorkspace, connectionString, 'apply');
+    assert.strictEqual(await exists(setup, `"${extraSchema}"."${viewName}"`), true);
+    assert.match(runMigrationCli(idxWorkspace, connectionString, 'diff'), /Schema is in sync with database/);
+
+    writeViewSchema(10);
+    runMigrationCli(idxWorkspace, connectionString, 'generate');
+    assert.strictEqual(idxFiles().length, 3);
+    const replaceViewSql = fs.readFileSync(path.join(idxWorkspace, 'migrations', idxFiles()[2]), 'utf8');
+    assert.match(replaceViewSql, new RegExp(`CREATE OR REPLACE VIEW "${extraSchema}"\\."${viewName}"`));
+    runMigrationCli(idxWorkspace, connectionString, 'apply');
+    assert.match(runMigrationCli(idxWorkspace, connectionString, 'diff'), /Schema is in sync with database/);
+
+    await setup.$executeRawUnsafe(`INSERT INTO "${extraSchema}"."${extraTable}" ("id", "score") VALUES (1, 5), (2, 20)`);
+    const v2Rows = await setup.$queryRawUnsafe(`SELECT "id" FROM "${extraSchema}"."${viewName}" ORDER BY "id"`);
+    assert.deepStrictEqual(v2Rows.map(r => Number(r.id)), [2]);
+
+    runMigrationCli(idxWorkspace, connectionString, 'rollback', '1');
+    const v1Rows = await setup.$queryRawUnsafe(`SELECT "id" FROM "${extraSchema}"."${viewName}" ORDER BY "id"`);
+    assert.deepStrictEqual(v1Rows.map(r => Number(r.id)), [1, 2]);
+    writeViewSchema(0);
+    assert.match(runMigrationCli(idxWorkspace, connectionString, 'diff'), /Schema is in sync with database/);
     console.log('PostgreSQL migration integration passed');
   } finally {
     if (database) await database.$disconnect();

@@ -471,3 +471,41 @@ test('PostgreSQL migrations prepend CREATE EXTENSION IF NOT EXISTS "vector" when
   );
   assert.deepStrictEqual(addVecOps.map((op) => op.type), ['CREATE_EXTENSION', 'ADD_COLUMN']);
 });
+
+test('PostgreSQL migrate.ts excludes pg_toast/pg_temp views and generates reversible CREATE_VIEW replacement rollback', async () => {
+  const fs = require('node:fs');
+  const migrateSource = fs.readFileSync(path.join(__dirname, '..', 'migrate.ts'), 'utf8');
+  const viewsSection = migrateSource.slice(
+    migrateSource.indexOf('async function getExistingViews'),
+    migrateSource.indexOf('async function introspectViewDefinition'),
+  );
+  assert.match(viewsSection, /FROM pg_views/);
+  assert.match(viewsSection, /schemaname NOT LIKE 'pg_toast%'/);
+  assert.match(viewsSection, /schemaname NOT LIKE 'pg_temp_%'/);
+
+  const schemaV2 = parseSchemaText(`
+    view ActiveEvent {
+      id    INTEGER
+      score INTEGER
+      @@map("active_events")
+      @@schema("analytics")
+      @@sql("SELECT id, score FROM analytics.events WHERE score >= 10")
+    }
+  `, 'postgres');
+
+  const replaceOps = await generateDiff(
+    schemaV2,
+    [],
+    async () => [],
+    undefined,
+    ['analytics.active_events'],
+    async () => 'SELECT id, score FROM analytics.events WHERE (score > 0);',
+    'postgres',
+    'public',
+  );
+  assert.deepStrictEqual(replaceOps.map((op) => op.type), ['CREATE_VIEW']);
+  assert.match(replaceOps[0].sql, /CREATE OR REPLACE VIEW "analytics"\."active_events" AS\s+SELECT id, score FROM analytics\.events WHERE score >= 10/);
+  const downSql = buildDownMigrationSql(replaceOps, 'postgres');
+  assert.match(downSql, /CREATE OR REPLACE VIEW "analytics"\."active_events" AS\s+SELECT id, score FROM analytics\.events WHERE \(score > 0\)/);
+  assert.doesNotMatch(downSql, /DROP VIEW/);
+});
