@@ -1478,6 +1478,13 @@ model Credential {
   assertIncludes(typesPy, "omit: Optional[Union['CredentialOmit', Dict[str, Any]]] = None");
   assertIncludes(initPy, 'CredentialOmit,');
   assertIncludes(initPy, '"CredentialOmit"');
+
+  const baseTs = fs.readFileSync(path.join(outTs, 'base.ts'), 'utf8');
+  const clientPy = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
+  assertIncludes(baseTs, 'findFirstOrThrow(args?: FindFirstArgs): Promise<T>;');
+  assertIncludes(baseTs, 'findUniqueOrThrow(args: FindUniqueArgs): Promise<T>;');
+  assertIncludes(clientPy, 'An5NotFoundError');
+  assertIncludes(initPy, '"An5NotFoundError"');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

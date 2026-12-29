@@ -82,7 +82,9 @@ export interface TableClient<T, WhereInput = any, _Select = any, Include = any, 
     upsert?: boolean;
   }): Promise<{ indexed: number }>;
   findFirst(args?: FindFirstArgs): Promise<T | null>;
+  findFirstOrThrow(args?: FindFirstArgs): Promise<T>;
   findUnique(args?: FindUniqueArgs): Promise<T | null>;
+  findUniqueOrThrow(args: FindUniqueArgs): Promise<T>;
   count(args?: { where?: WhereInput; }): Promise<number>;
   create(args: CreateArgs): Promise<T>;
   createMany(args: { data: CreateInput[]; skipDuplicates?: boolean; }): Promise<{ count: number }>;
@@ -126,7 +128,9 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
     rrfK?: number;
   }): Promise<(T & { distance: number })[]>;
   findFirst(args?: FindFirstArgs): Promise<T | null>;
+  findFirstOrThrow(args?: FindFirstArgs): Promise<T>;
   findUnique(args?: FindUniqueArgs): Promise<T | null>;
+  findUniqueOrThrow(args: FindUniqueArgs): Promise<T>;
   count(args?: { where?: WhereInput; }): Promise<number>;
   aggregate(args: AggregateArgs): Promise<any>;
   groupBy(args: GroupByArgs): Promise<any[]>;
