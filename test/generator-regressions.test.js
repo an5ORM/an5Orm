@@ -1427,6 +1427,29 @@ view ActiveDocument {
   assertIncludes(dotnetCtx, 'SearchHybridAsync(');
 });
 
+test('TypeScript and Python generators emit distinct on FindManyArgs and FindFirstArgs', async () => {
+  const outTs = path.join(tmpRoot, 'ts-distinct');
+  const outPy = path.join(tmpRoot, 'py-distinct', 'an5_metadata.py');
+  const models = await parse('distinct-gen', `
+model Article {
+  id       VARCHAR(64) @id
+  category VARCHAR(64)
+  score    INTEGER
+  @@map("articles")
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const articleTs = fs.readFileSync(path.join(outTs, 'Article.ts'), 'utf8');
+  assertIncludes(articleTs, 'distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];');
+  assertIncludes(articleTs, "export type ArticleFindManyArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; take?: number; skip?: number; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
+  assertIncludes(articleTs, "export type ArticleFindFirstArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
+
+  new PythonGenerator(outPy).generate(models);
+  const typesPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_orm_types.py'), 'utf8');
+  assertIncludes(typesPy, '    distinct: Optional[Union[str, List[str]]] = None\n    select:');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

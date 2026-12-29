@@ -166,6 +166,7 @@ export class PythonGenerator {
       content += `    order_by: Optional[${name}OrderByInput] = None\n`;
       content += `    take: Optional[int] = None\n`;
       content += `    skip: int = 0\n`;
+      content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
       content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
       content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
 
@@ -173,6 +174,7 @@ export class PythonGenerator {
       content += `@dataclass\nclass ${name}FindFirstArgs:\n    """ORM-style args for ${name}.find_first()."""\n`;
       content += `    where: Optional[${name}WhereInput] = None\n`;
       content += `    order_by: Optional[${name}OrderByInput] = None\n`;
+      content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
       content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
       content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
 
