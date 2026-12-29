@@ -129,6 +129,14 @@ class PythonGenerator {
                     content += '    pass\n';
                 content += '\n';
             }
+            // Omit
+            content += `@dataclass\nclass ${name}Omit:\n    """Type-safe scalar field exclusion for ${name} queries."""\n`;
+            for (const f of model.fields) {
+                content += `    ${this.toSnakeCase(f.name)}: Optional[bool] = None\n`;
+            }
+            if (model.fields.length === 0)
+                content += '    pass\n';
+            content += '\n';
             // Include
             content += `@dataclass\nclass ${name}Include:\n    """Type-safe eager relation loading and relation counts for ${name} queries."""\n`;
             content += `    _an5_include: ClassVar[bool] = True\n`;
@@ -150,6 +158,7 @@ class PythonGenerator {
             content += `    skip: int = 0\n`;
             content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
             content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
+            content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
             content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
             // FindFirstArgs
             content += `@dataclass\nclass ${name}FindFirstArgs:\n    """ORM-style args for ${name}.find_first()."""\n`;
@@ -157,11 +166,13 @@ class PythonGenerator {
             content += `    order_by: Optional[${name}OrderByInput] = None\n`;
             content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
             content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
+            content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
             content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
             // FindUniqueArgs
             content += `@dataclass\nclass ${name}FindUniqueArgs:\n    """ORM-style args for ${name}.find_unique()."""\n`;
             content += `    where: Optional[${name}WhereInput] = None\n`;
             content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
+            content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
             content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
             // AggregateHavingInput
             content += `@dataclass\nclass ${name}AggregateHavingInput:\n    """Type-safe HAVING filter for ${name}.group_by() queries."""\n`;
@@ -480,7 +491,7 @@ class PythonGenerator {
                 content += `    ${name}CreateInput, ${name}UpdateInput,\n`;
             }
             content += `    ${name}AggregateHavingInput, ${name}GroupByArgs,\n`;
-            content += `    ${name}Include, ${name}FindManyArgs, ${name}FindFirstArgs, ${name}FindUniqueArgs,\n`;
+            content += `    ${name}Omit, ${name}Include, ${name}FindManyArgs, ${name}FindFirstArgs, ${name}FindUniqueArgs,\n`;
         }
         content += ')\n';
         content += 'from .an5_client import An5Client\n\n';
@@ -499,7 +510,7 @@ class PythonGenerator {
                 content += `    "${name}CreateInput", "${name}UpdateInput",\n`;
             }
             content += `    "${name}AggregateHavingInput", "${name}GroupByArgs",\n`;
-            content += `    "${name}Include", "${name}FindManyArgs", "${name}FindFirstArgs", "${name}FindUniqueArgs",\n`;
+            content += `    "${name}Omit", "${name}Include", "${name}FindManyArgs", "${name}FindFirstArgs", "${name}FindUniqueArgs",\n`;
         }
         content += ']\n';
         fs_1.default.writeFileSync(path_1.default.join(outputDir, '__init__.py'), content);

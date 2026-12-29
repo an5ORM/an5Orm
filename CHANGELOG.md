@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **`<Model>Omit` and `omit` query/write typing across TypeScript & Python generators (`generator/src/code-generator.ts`, `generator/src/python-generator.ts`)**: Generated `<Model>Omit` types (exported cleanly in model files and `namespace An5`) and `omit?: <Model>Omit` across `FindManyArgs`, `FindFirstArgs`, `FindUniqueArgs`, `CreateArgs`, `UpdateArgs`, `UpsertArgs`, and `DeleteArgs` in TypeScript, plus `<Model>Omit` dataclasses (re-exported in `__init__.py`) and `omit` options on Python `FindManyArgs`/`FindFirstArgs`/`FindUniqueArgs`; verified in `test/generator-regressions.test.js`.
 - **`distinct` typing on generated TypeScript & Python `FindManyArgs` and `FindFirstArgs` (`generator/src/code-generator.ts`, `generator/src/python-generator.ts`)**: Added `distinct?: <Model>ScalarFieldEnum | <Model>ScalarFieldEnum[]` to generated TypeScript `FindManyArgs`/`FindFirstArgs` (ordering `ScalarFieldEnum` above them cleanly) and `distinct: Optional[Union[str, List[str]]] = None` to generated Python `FindManyArgs`/`FindFirstArgs` dataclasses; verified in `test/generator-regressions.test.js`.
 
 ### Added

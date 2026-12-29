@@ -1450,6 +1450,36 @@ model Article {
   assertIncludes(typesPy, '    distinct: Optional[Union[str, List[str]]] = None\n    select:');
 });
 
+test('TypeScript and Python generators emit Omit types and omit options on query/write args', async () => {
+  const outTs = path.join(tmpRoot, 'ts-omit');
+  const outPy = path.join(tmpRoot, 'py-omit', 'an5_metadata.py');
+  const models = await parse('omit-gen', `
+model Credential {
+  id           VARCHAR(64) @id
+  label        VARCHAR(128)
+  secretToken  TEXT
+  @@map("credentials")
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const credTs = fs.readFileSync(path.join(outTs, 'Credential.ts'), 'utf8');
+  const indexTs = fs.readFileSync(path.join(outTs, 'index.ts'), 'utf8');
+  assertIncludes(credTs, 'export type CredentialOmit = { id?: boolean; label?: boolean; secretToken?: boolean; };');
+  assertIncludes(credTs, 'omit?: CredentialOmit; };');
+  assertIncludes(credTs, 'export type CredentialCreateArgs = { data: CredentialCreateInput; include?: CredentialInclude; select?: CredentialSelect; omit?: CredentialOmit; };');
+  assertIncludes(indexTs, 'export type CredentialOmit = CredentialTypes.CredentialOmit;');
+
+  new PythonGenerator(outPy).generate(models);
+  const pyDir = path.dirname(outPy);
+  const typesPy = fs.readFileSync(path.join(pyDir, 'an5_orm_types.py'), 'utf8');
+  const initPy = fs.readFileSync(path.join(pyDir, '__init__.py'), 'utf8');
+  assertIncludes(typesPy, 'class CredentialOmit:\n    """Type-safe scalar field exclusion for Credential queries."""\n    id: Optional[bool] = None\n    label: Optional[bool] = None\n    secret_token: Optional[bool] = None');
+  assertIncludes(typesPy, "omit: Optional[Union['CredentialOmit', Dict[str, Any]]] = None");
+  assertIncludes(initPy, 'CredentialOmit,');
+  assertIncludes(initPy, '"CredentialOmit"');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

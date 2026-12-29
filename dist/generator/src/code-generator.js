@@ -196,15 +196,16 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
             content += `export type ${model.name}UpdateInput = { ${model.fields.filter(f => !f.isId).map(f => `${f.name}?: ${f.type === 'number' ? 'number | An5.IntFieldUpdateOperationsInput' : this.inputType(f.type)}${f.isOptional ? ' | null' : ''}`).join('; ')}; ${model.relations.map(r => `${r.name}?: { create?: ${r.type}CreateInput | ${r.type}CreateInput[]; connect?: ${r.type}WhereInput | ${r.type}WhereInput[]; set?: ${r.type}WhereInput | ${r.type}WhereInput[]; disconnect?: ${r.type}WhereInput | ${r.type}WhereInput[]; delete?: ${r.type}WhereInput | ${r.type}WhereInput[]; update?: { where: ${r.type}WhereInput; data: ${r.type}UpdateInput; } | { where: ${r.type}WhereInput; data: ${r.type}UpdateInput; }[]; upsert?: { where: ${r.type}WhereInput; create: ${r.type}CreateInput; update: ${r.type}UpdateInput; } | { where: ${r.type}WhereInput; create: ${r.type}CreateInput; update: ${r.type}UpdateInput; }[]; }`).join('; ')} };\n`;
         }
         content += `export type ${model.name}ScalarFieldEnum = ${model.fields.map(f => `'${f.name}'`).join(' | ') || 'never'};\n`;
+        content += `export type ${model.name}Omit = { ${model.fields.map(f => `${f.name}?: boolean`).join('; ')}${model.fields.length > 0 ? ';' : ''} };\n`;
         content += `export type ${model.name}OrderByInput = { ${model.fields.map(f => `${f.name}?: An5.SortOrder`).join('; ')} };\n`;
-        content += `export type ${model.name}FindManyArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; take?: number; skip?: number; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
-        content += `export type ${model.name}FindFirstArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
-        content += `export type ${model.name}FindUniqueArgs = { where?: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
+        content += `export type ${model.name}FindManyArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; take?: number; skip?: number; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+        content += `export type ${model.name}FindFirstArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+        content += `export type ${model.name}FindUniqueArgs = { where?: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
         if (!model.isView) {
-            content += `export type ${model.name}CreateArgs = { data: ${model.name}CreateInput; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
-            content += `export type ${model.name}UpdateArgs = { where: ${model.name}WhereInput; data: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
-            content += `export type ${model.name}UpsertArgs = { where: ${model.name}WhereInput; create: ${model.name}CreateInput; update: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
-            content += `export type ${model.name}DeleteArgs = { where: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; };\n`;
+            content += `export type ${model.name}CreateArgs = { data: ${model.name}CreateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+            content += `export type ${model.name}UpdateArgs = { where: ${model.name}WhereInput; data: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+            content += `export type ${model.name}UpsertArgs = { where: ${model.name}WhereInput; create: ${model.name}CreateInput; update: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+            content += `export type ${model.name}DeleteArgs = { where: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
         }
         content += `export type ${model.name}AggregateArgs = { where?: ${model.name}WhereInput; _count?: true | { _all?: true; ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _sum?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _avg?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _min?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _max?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; };\n`;
         const numericHavingFields = model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: An5.NumberFilter | number`).join('; ');
@@ -249,6 +250,7 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
             content += `  export type ${model.name} = ${model.name}Types.${model.name};\n`;
             content += `  export type ${model.name}WhereInput = ${model.name}Types.${model.name}WhereInput;\n`;
             content += `  export type ${model.name}Select = ${model.name}Types.${model.name}Select;\n`;
+            content += `  export type ${model.name}Omit = ${model.name}Types.${model.name}Omit;\n`;
             content += `  export type ${model.name}Include = ${model.name}Types.${model.name}Include;\n`;
             if (!model.isView) {
                 content += `  export type ${model.name}CreateInput = ${model.name}Types.${model.name}CreateInput;\n`;
