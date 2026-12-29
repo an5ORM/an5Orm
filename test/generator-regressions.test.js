@@ -1340,6 +1340,11 @@ view ActiveDocument {
 
   const pyClient = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
   assertIncludes(pyClient, 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata');
+  assertIncludes(pyClient, 'pool_min: int = 1,');
+  assertIncludes(pyClient, 'pool_max: int = 10,');
+  assertIncludes(pyClient, 'connection_timeout: Optional[int] = None,');
+  assertIncludes(pyClient, 'vector_strategy: Optional[str] = None,');
+  assertIncludes(pyClient, 'self.adapter: An5Adapter = create_an5_adapter(conn_str, **adapter_kwargs)');
   assertIncludes(pyClient, 'def view(self, name: str) -> ViewClient:');
   assertIncludes(pyClient, 'def close(self) -> None:');
   assertIncludes(pyClient, "def __enter__(self) -> 'An5Client':");
@@ -1352,6 +1357,7 @@ view ActiveDocument {
   new PythonGenerator(path.join(pyNoViewsDir, 'an5_metadata.py')).generate(models.filter((m) => !m.isView));
   const pyNoViewsClient = fs.readFileSync(path.join(pyNoViewsDir, 'an5_client.py'), 'utf8');
   assertIncludes(pyNoViewsClient, 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata');
+  assertIncludes(pyNoViewsClient, 'self.adapter: An5Adapter = create_an5_adapter(conn_str, **adapter_kwargs)');
   assertIncludes(pyNoViewsClient, 'def view(self, name: str) -> ViewClient:');
   assertIncludes(pyNoViewsClient, 'def close(self) -> None:');
 
