@@ -17,8 +17,10 @@ Usage:
   npx @an5/orm <command> [options]
 
 Commands:
-  init [--template <name>]   Initialize a zero-config SQLite sandbox project
-                             Templates: basic (default), rag-vector, api
+  init [--template <name>] [--provider <p>] [--python] [--force]
+                             Initialize a project sandbox (default: basic, sqlite)
+                             Templates: basic, rag-vector, api
+                             Providers: sqlite, postgres, mysql, mssql
   dev                        Initialize if needed, push schema, and generate client
   generate, codegen          Generate client code from .an5 schemas
   db:push, push [--dry-run | --preview] [--no-snapshot]  Push schema to database (or preview DDL)

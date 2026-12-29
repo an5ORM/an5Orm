@@ -119,11 +119,49 @@ test('cli init rejects unknown templates and unknown flags', () => {
       /Unknown template "nonexistent"/,
     );
     assert.throws(
+      () => execFileSync(process.execPath, [CLI_PATH, 'init', '--provider', 'oracle'], { cwd: dir, stdio: 'pipe' }),
+      /Unknown provider "oracle"/,
+    );
+    assert.throws(
       () => execFileSync(process.execPath, [CLI_PATH, 'init', '--bogus'], { cwd: dir, stdio: 'pipe' }),
       /Unknown option "--bogus"/,
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cli init --provider and --python scaffold valid schemas and generate clients across providers', () => {
+  for (const [providerArg, expectedProviderLabel] of [
+    ['postgres', 'PostgreSQL (postgres)'],
+    ['mysql', 'MySQL (mysql)'],
+    ['mssql', 'SQL Server (mssql)'],
+  ]) {
+    for (const template of ['basic', 'rag-vector', 'api']) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `an5-init-${providerArg}-${template}-`));
+      try {
+        const initOut = execFileSync(
+          process.execPath,
+          [CLI_PATH, 'init', '--provider', providerArg, '--template', template, '--python'],
+          { cwd: dir, encoding: 'utf8', env: cleanSandboxEnv() },
+        );
+        assert.match(initOut, /Initialized AN5 sandbox/);
+
+        const loaded = loadConfig(dir);
+        assert.deepStrictEqual(loaded.configuredOutputs, ['typescript', 'python']);
+
+        const genOut = execFileSync(process.execPath, [CLI_PATH, 'generate'], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: cleanSandboxEnv(),
+        });
+        assert.ok(genOut.includes(expectedProviderLabel), `Expected ${expectedProviderLabel} in:\n${genOut}`);
+        assert.ok(fs.existsSync(path.join(dir, 'generated', 'an5-client', 'index.ts')));
+        assert.ok(fs.existsSync(path.join(dir, 'generated', 'python', 'an5_client.py')));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
   }
 });
 
