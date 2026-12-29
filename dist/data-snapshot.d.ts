@@ -119,10 +119,14 @@ export declare function buildBoundedSelectSql(tableName: string, provider: Provi
  * Builds a dialect-specific paginated SELECT query for streaming/chunked logical table exports.
  */
 export declare function buildPagedSelectSql(tableName: string, provider: Provider, offset: number, limit?: number): string;
+export interface DecodeSnapshotValueOptions {
+    /** PostgreSQL column category hint (`'array'` preserves native arrays for `pg`; `'json'` serializes scalars as valid JSON). */
+    pgKind?: 'array' | 'json';
+}
 /**
  * Decodes normalized JSON snapshot column values back into driver-ready SQL parameters.
  */
-export declare function decodeSnapshotValue(value: unknown): unknown;
+export declare function decodeSnapshotValue(value: unknown, options?: DecodeSnapshotValueOptions): unknown;
 /**
  * Exports a bounded JSON row-data backup for affected tables under `<rootDir>/.an5/snapshots/`
  * before running destructive migration statements on non-SQLite databases.

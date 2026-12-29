@@ -987,3 +987,83 @@ test('snapshotDatabaseTables and restoreDataSnapshot preserve quoted dotted Post
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('restoreDataSnapshot preserves native PostgreSQL array columns and JSON/JSONB scalars', async () => {
+  assert.deepEqual(
+    decodeSnapshotValue(['a', 'b'], { pgKind: 'array' }),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    decodeSnapshotValue([{ $type: 'bytes', base64: Buffer.from('hi').toString('base64') }], { pgKind: 'array' }),
+    [Buffer.from('hi')],
+  );
+  assert.equal(decodeSnapshotValue('hello', { pgKind: 'json' }), '"hello"');
+  assert.equal(decodeSnapshotValue(42, { pgKind: 'json' }), '42');
+  assert.equal(decodeSnapshotValue([1, 2], { pgKind: 'json' }), '[1,2]');
+  assert.equal(decodeSnapshotValue(null, { pgKind: 'json' }), null);
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'an5-pg-arrays-json-'));
+  try {
+    const dumpRows = [
+      {
+        id: 1,
+        tags: ['alpha, one', 'two"quotes'],
+        scores: [10, 20],
+        blobs: [Buffer.from([1, 2, 3])],
+        meta: ['nested', 'json-array'],
+        scalarMeta: 'scalar-text',
+      },
+    ];
+    const dump = await snapshotDatabaseTables({
+      provider: 'postgres',
+      tables: ['pg_complex'],
+      rootDir: workDir,
+      queryRows: async (sql) => (sql.includes('"pg_complex"') ? dumpRows : []),
+    });
+
+    const insertedParams = [];
+    const result = await restoreDataSnapshot({
+      provider: 'postgres',
+      snapshotName: path.basename(dump.fullPath),
+      rootDir: workDir,
+      skipSnapshot: true,
+      yes: true,
+      log: () => undefined,
+      db: {
+        query: async (sql) => {
+          if (sql.includes('SELECT current_schema()')) return [{ name: 'public' }];
+          if (sql.includes('pg_constraint')) return [];
+          if (sql.includes('typcategory')) {
+            return [
+              { columnName: 'tags', typeCategory: 'A', typeName: '_text' },
+              { columnName: 'scores', typeCategory: 'A', typeName: '_int4' },
+              { columnName: 'blobs', typeCategory: 'A', typeName: '_bytea' },
+              { columnName: 'meta', typeCategory: 'U', typeName: 'jsonb' },
+              { columnName: 'scalarMeta', typeCategory: 'U', typeName: 'jsonb' },
+            ];
+          }
+          return [];
+        },
+        execute: async (sql, ...params) => {
+          if (sql.startsWith('INSERT INTO "pg_complex"')) {
+            insertedParams.push(params);
+          }
+          return 1;
+        },
+      },
+    });
+
+    assert.equal(result.restoredRows, 1);
+    assert.equal(insertedParams.length, 1);
+    const [idVal, tagsVal, scoresVal, blobsVal, metaVal, scalarMetaVal] = insertedParams[0];
+    assert.equal(idVal, 1);
+    assert.deepEqual(tagsVal, ['alpha, one', 'two"quotes']);
+    assert.deepEqual(scoresVal, [10, 20]);
+    assert.equal(Array.isArray(blobsVal) && Buffer.isBuffer(blobsVal[0]), true);
+    assert.deepEqual(Array.from(blobsVal[0]), [1, 2, 3]);
+    assert.equal(metaVal, '["nested","json-array"]');
+    assert.equal(scalarMetaVal, '"scalar-text"');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

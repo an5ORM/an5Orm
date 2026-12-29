@@ -153,6 +153,25 @@ async function main() {
       'always-row-10',
     );
 
+    const complexTableName = `pgcomplex_${suffix}`;
+    await database._executeRaw(
+      `CREATE TABLE "${complexTableName}" ("id" INTEGER PRIMARY KEY, "tags" TEXT[] NOT NULL, "scores" INTEGER[] NOT NULL, "payload" JSONB NOT NULL, "blob" BYTEA NOT NULL)`,
+    );
+    await database.$executeRawUnsafe(
+      `INSERT INTO "${complexTableName}" ("id", "tags", "scores", "payload", "blob") VALUES (1, @p_0, @p_1, @p_2::jsonb, @p_3)`,
+      ['alpha, one', 'two"quotes', 'c:\\path'],
+      [10, 20],
+      '["a","b"]',
+      Buffer.from('an5-bin-1'),
+    );
+    await database.$executeRawUnsafe(
+      `INSERT INTO "${complexTableName}" ("id", "tags", "scores", "payload", "blob") VALUES (2, @p_0, @p_1, @p_2::jsonb, @p_3)`,
+      [],
+      [],
+      '"scalar-jsonb"',
+      Buffer.from('an5-bin-2'),
+    );
+
     const runPgSnapshot = (...args) =>
       execFileSync(process.execPath, [
         require.resolve('tsx/cli'),
@@ -165,16 +184,27 @@ async function main() {
         timeout: 90000,
       });
 
-    const snapCreateOut = runPgSnapshot('create', '--tables', `${tableName},${alwaysTableName}`, '--page-size', '2');
-    assert.match(snapCreateOut, /Saved logical PostgreSQL data snapshot \(2 table\(s\), 6 row\(s\)\)/);
+    const snapCreateOut = runPgSnapshot('create', '--tables', `${tableName},${alwaysTableName},${complexTableName}`, '--page-size', '2');
+    assert.match(snapCreateOut, /Saved logical PostgreSQL data snapshot \(3 table\(s\), 8 row\(s\)\)/);
     assert.match(runPgSnapshot('list'), /data-dump-postgres\..+\.json/);
 
     // Reset sequences back to 1 to verify restore advances them past restored PKs
     // and handles GENERATED ALWAYS AS IDENTITY without PK collisions.
-    await database.$executeRawUnsafe(`TRUNCATE TABLE "${tableName}", "${alwaysTableName}" RESTART IDENTITY`);
+    await database.$executeRawUnsafe(`TRUNCATE TABLE "${tableName}", "${alwaysTableName}", "${complexTableName}" RESTART IDENTITY`);
     await database.$executeRawUnsafe(`INSERT INTO "${tableName}" ("label") VALUES ('corrupted')`);
-    assert.match(runPgSnapshot('restore', '--preview'), /Preview: would restore 2 PostgreSQL table\(s\) \(6 row\(s\)\)/);
-    assert.match(runPgSnapshot('restore', '--yes'), /Restored 6 row\(s\) across 2 PostgreSQL table\(s\)/);
+    assert.match(runPgSnapshot('restore', '--preview'), /Preview: would restore 3 PostgreSQL table\(s\) \(8 row\(s\)\)/);
+    assert.match(runPgSnapshot('restore', '--yes'), /Restored 8 row\(s\) across 3 PostgreSQL table\(s\)/);
+    const restoredComplex = await database.$queryRawUnsafe(`SELECT "id", "tags", "scores", "payload", "blob" FROM "${complexTableName}" ORDER BY "id"`);
+    assert.strictEqual(restoredComplex.length, 2);
+    assert.deepStrictEqual(restoredComplex[0].tags, ['alpha, one', 'two"quotes', 'c:\\path']);
+    assert.deepStrictEqual(restoredComplex[0].scores, [10, 20]);
+    assert.deepStrictEqual(restoredComplex[0].payload, ['a', 'b']);
+    assert.strictEqual(Buffer.from(restoredComplex[0].blob).toString('utf8'), 'an5-bin-1');
+    assert.deepStrictEqual(restoredComplex[1].tags, []);
+    assert.deepStrictEqual(restoredComplex[1].scores, []);
+    assert.strictEqual(restoredComplex[1].payload, 'scalar-jsonb');
+    assert.strictEqual(Buffer.from(restoredComplex[1].blob).toString('utf8'), 'an5-bin-2');
+
     const restoredPgRows = await database.$queryRawUnsafe(`SELECT "label" FROM "${tableName}" ORDER BY "id"`);
     assert.deepStrictEqual(
       restoredPgRows.map(row => row.label),
@@ -195,7 +225,7 @@ async function main() {
         { id: 11, label: 'always-row-after-restore' },
       ],
     );
-    await database.$executeRawUnsafe(`DROP TABLE "${alwaysTableName}"`);
+    await database.$executeRawUnsafe(`DROP TABLE "${complexTableName}", "${alwaysTableName}"`);
     assert.strictEqual(await exists(database, concurrentTableName), true);
     const appliedRows = await database.$queryRawUnsafe(
       'SELECT id FROM "_an5_migrations" ORDER BY id',

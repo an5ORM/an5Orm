@@ -129,10 +129,28 @@ function normalizeSnapshotValue(value) {
     }
     return value;
 }
+function decodePostgresArrayElement(value) {
+    if (value === undefined || value === null) {
+        return null;
+    }
+    if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+        return Buffer.from(value);
+    }
+    if (Array.isArray(value)) {
+        return value.map(item => decodePostgresArrayElement(item));
+    }
+    if (typeof value === 'object') {
+        const record = value;
+        if (record.$type === 'bytes' && typeof record.base64 === 'string') {
+            return Buffer.from(record.base64, 'base64');
+        }
+    }
+    return value;
+}
 /**
  * Decodes normalized JSON snapshot column values back into driver-ready SQL parameters.
  */
-function decodeSnapshotValue(value) {
+function decodeSnapshotValue(value, options) {
     if (value === undefined || value === null) {
         return null;
     }
@@ -142,7 +160,13 @@ function decodeSnapshotValue(value) {
     if (value instanceof Date) {
         return value;
     }
+    if (options?.pgKind === 'json') {
+        return JSON.stringify(value);
+    }
     if (Array.isArray(value)) {
+        if (options?.pgKind === 'array') {
+            return value.map(item => decodePostgresArrayElement(item));
+        }
         return JSON.stringify(value);
     }
     if (typeof value === 'object') {
@@ -1210,6 +1234,34 @@ async function getPostgresSequenceColumns(db, quotedTable) {
     ORDER BY a.attnum
   `);
 }
+async function getPostgresColumnKinds(db, quotedTable) {
+    const rows = await db.query(`
+    SELECT
+      a.attname AS "columnName",
+      pt.typcategory::text AS "typeCategory",
+      pt.typname AS "typeName"
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_type pt ON pt.oid = a.atttypid
+    WHERE c.oid = to_regclass(${sqlStringLiteral(quotedTable)})
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND (pt.typcategory = 'A' OR pt.typname IN ('json', 'jsonb'))
+  `);
+    const arrayCols = new Set();
+    const jsonCols = new Set();
+    for (const row of rows) {
+        if (!row || typeof row.columnName !== 'string')
+            continue;
+        if (row.typeCategory === 'A') {
+            arrayCols.add(row.columnName);
+        }
+        else if (row.typeName === 'json' || row.typeName === 'jsonb') {
+            jsonCols.add(row.columnName);
+        }
+    }
+    return { arrayCols, jsonCols };
+}
 async function resetPostgresSequences(db, quotedTable, sequenceColumns) {
     const dialect = (0, dialect_1.dialectFor)('postgres');
     for (const col of sequenceColumns) {
@@ -1349,6 +1401,9 @@ async function restoreDataSnapshot(options) {
             const pgSequenceColumns = options.provider === 'postgres'
                 ? await getPostgresSequenceColumns(txDb, quotedTable)
                 : [];
+            const pgColumnKinds = options.provider === 'postgres'
+                ? await getPostgresColumnKinds(txDb, quotedTable)
+                : undefined;
             const alwaysIdentityCols = new Set(pgSequenceColumns
                 .filter(col => col.identityMode === 'a')
                 .map(col => col.columnName));
@@ -1364,7 +1419,14 @@ async function restoreDataSnapshot(options) {
                             return;
                         const quotedCols = cols.map(col => dialect.quote(col)).join(', ');
                         const placeholders = cols.map((_, idx) => `@p_${idx}`).join(', ');
-                        const params = cols.map(col => decodeSnapshotValue(row[col]));
+                        const params = cols.map(col => {
+                            const pgKind = pgColumnKinds?.arrayCols.has(col)
+                                ? 'array'
+                                : pgColumnKinds?.jsonCols.has(col)
+                                    ? 'json'
+                                    : undefined;
+                            return decodeSnapshotValue(row[col], pgKind ? { pgKind } : undefined);
+                        });
                         const overridingClause = options.provider === 'postgres' && cols.some(col => alwaysIdentityCols.has(col))
                             ? ' OVERRIDING SYSTEM VALUE'
                             : '';
