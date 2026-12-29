@@ -1442,8 +1442,8 @@ model Article {
   new CodeGenerator(outTs).generate(models);
   const articleTs = fs.readFileSync(path.join(outTs, 'Article.ts'), 'utf8');
   assertIncludes(articleTs, 'distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];');
-  assertIncludes(articleTs, "export type ArticleFindManyArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; take?: number; skip?: number; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
-  assertIncludes(articleTs, "export type ArticleFindFirstArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
+  assertIncludes(articleTs, "export type ArticleFindManyArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; cursor?: ArticleWhereInput; take?: number; skip?: number; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
+  assertIncludes(articleTs, "export type ArticleFindFirstArgs = { where?: ArticleWhereInput; orderBy?: ArticleOrderByInput | ArticleOrderByInput[]; cursor?: ArticleWhereInput; skip?: number; distinct?: ArticleScalarFieldEnum | ArticleScalarFieldEnum[];");
 
   new PythonGenerator(outPy).generate(models);
   const typesPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_orm_types.py'), 'utf8');
@@ -1485,6 +1485,9 @@ model Credential {
   assertIncludes(baseTs, 'findUniqueOrThrow(args: FindUniqueArgs): Promise<T>;');
   assertIncludes(clientPy, 'An5NotFoundError');
   assertIncludes(initPy, '"An5NotFoundError"');
+  assertIncludes(credTs, 'cursor?: CredentialWhereInput; take?: number; skip?: number;');
+  assertIncludes(credTs, 'cursor?: CredentialWhereInput; skip?: number;');
+  assertIncludes(typesPy, '    cursor: Optional[CredentialWhereInput] = None');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

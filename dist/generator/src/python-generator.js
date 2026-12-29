@@ -154,6 +154,7 @@ class PythonGenerator {
             content += `@dataclass\nclass ${name}FindManyArgs:\n    """ORM-style args for ${name}.find_many()."""\n`;
             content += `    where: Optional[${name}WhereInput] = None\n`;
             content += `    order_by: Optional[${name}OrderByInput] = None\n`;
+            content += `    cursor: Optional[${name}WhereInput] = None\n`;
             content += `    take: Optional[int] = None\n`;
             content += `    skip: int = 0\n`;
             content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
@@ -164,6 +165,8 @@ class PythonGenerator {
             content += `@dataclass\nclass ${name}FindFirstArgs:\n    """ORM-style args for ${name}.find_first()."""\n`;
             content += `    where: Optional[${name}WhereInput] = None\n`;
             content += `    order_by: Optional[${name}OrderByInput] = None\n`;
+            content += `    cursor: Optional[${name}WhereInput] = None\n`;
+            content += `    skip: int = 0\n`;
             content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
             content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
             content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
