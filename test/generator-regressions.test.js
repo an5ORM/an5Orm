@@ -1502,6 +1502,37 @@ model Credential {
   assertIncludes(initPy, '"CredentialCreateManyAndReturnArgs", "CredentialUpdateManyAndReturnArgs",');
 });
 
+test('TypeScript and Python generators emit nested relation write options on CreateInput and UpdateInput', async () => {
+  const outTs = path.join(tmpRoot, 'ts-rel-writes');
+  const outPy = path.join(tmpRoot, 'py-rel-writes', 'an5_metadata.py');
+  const models = await parse('rel-writes-gen', `
+model Author {
+  id    VARCHAR(64) @id
+  name  VARCHAR(128)
+  books Book[]
+}
+
+model Book {
+  id       VARCHAR(64) @id
+  title    VARCHAR(128)
+  authorId VARCHAR(64)?
+  author   Author? @relation(fields: [authorId], references: [id])
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const authorTs = fs.readFileSync(path.join(outTs, 'Author.ts'), 'utf8');
+  const bookTs = fs.readFileSync(path.join(outTs, 'Book.ts'), 'utf8');
+  assertIncludes(authorTs, 'books?: { create?: BookCreateInput | BookCreateInput[]; connect?: BookWhereInput | BookWhereInput[]; connectOrCreate?:');
+  assertIncludes(authorTs, 'disconnect?: boolean | BookWhereInput | BookWhereInput[]; delete?: boolean | BookWhereInput | BookWhereInput[]; deleteMany?: BookWhereInput | BookWhereInput[];');
+  assertIncludes(bookTs, 'author?: { create?: AuthorCreateInput | AuthorCreateInput[]; connect?: AuthorWhereInput | AuthorWhereInput[]; connectOrCreate?:');
+
+  new PythonGenerator(outPy).generate(models);
+  const typesPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_orm_types.py'), 'utf8');
+  assertIncludes(typesPy, 'class AuthorCreateInput:\n    """Typed data for creating a new Author record."""\n    name: str\n    books: Optional[Dict[str, Any]] = None');
+  assertIncludes(typesPy, 'class BookCreateInput:\n    """Typed data for creating a new Book record."""\n    title: str\n    author_id: Optional[str] = None\n    author: Optional[Dict[str, Any]] = None');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

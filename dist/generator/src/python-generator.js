@@ -110,6 +110,7 @@ class PythonGenerator {
             if (!model.isView) {
                 const requiredFields = model.fields.filter(f => !f.isId && !f.isOptional && !f.hasDefault);
                 const optionalFields = model.fields.filter(f => !f.isId && (f.isOptional || f.hasDefault));
+                const createNames = new Set(model.fields.filter(f => !f.isId).map(f => this.toSnakeCase(f.name)));
                 content += `@dataclass\nclass ${name}CreateInput:\n    """Typed data for creating a new ${name} record."""\n`;
                 for (const f of requiredFields) {
                     content += `    ${this.toSnakeCase(f.name)}: ${this.mapPyType(f)}\n`;
@@ -117,15 +118,34 @@ class PythonGenerator {
                 for (const f of optionalFields) {
                     content += `    ${this.toSnakeCase(f.name)}: Optional[${this.mapPyType(f)}] = None\n`;
                 }
-                if (requiredFields.length === 0 && optionalFields.length === 0)
+                let hasCreateRel = false;
+                for (const rel of model.relations) {
+                    const relSnake = this.toSnakeCase(rel.name);
+                    if (createNames.has(relSnake))
+                        continue;
+                    createNames.add(relSnake);
+                    content += `    ${relSnake}: Optional[Dict[str, Any]] = None\n`;
+                    hasCreateRel = true;
+                }
+                if (requiredFields.length === 0 && optionalFields.length === 0 && !hasCreateRel)
                     content += '    pass\n';
                 content += '\n';
                 const updateFields = model.fields.filter(f => !f.isId);
+                const updateNames = new Set(updateFields.map(f => this.toSnakeCase(f.name)));
                 content += `@dataclass\nclass ${name}UpdateInput:\n    """Typed data for updating an existing ${name} record."""\n`;
                 for (const f of updateFields) {
                     content += `    ${this.toSnakeCase(f.name)}: Optional[${this.mapPyType(f)}] = None\n`;
                 }
-                if (updateFields.length === 0)
+                let hasUpdateRel = false;
+                for (const rel of model.relations) {
+                    const relSnake = this.toSnakeCase(rel.name);
+                    if (updateNames.has(relSnake))
+                        continue;
+                    updateNames.add(relSnake);
+                    content += `    ${relSnake}: Optional[Dict[str, Any]] = None\n`;
+                    hasUpdateRel = true;
+                }
+                if (updateFields.length === 0 && !hasUpdateRel)
                     content += '    pass\n';
                 content += '\n';
             }
