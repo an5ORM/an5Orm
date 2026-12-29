@@ -47,7 +47,7 @@ export namespace An5 {
   export type DateTimeNullableFilter = { equals?: Date | string | null; in?: ((Date | string) | null)[]; notIn?: ((Date | string) | null)[]; lt?: Date | string; lte?: Date | string; gt?: Date | string; gte?: Date | string; not?: Date | string | DateTimeNullableFilter | null; };
 }
 
-export interface TableClient<T, WhereInput = any, _Select = any, Include = any, CreateInput = any, UpdateInput = any, FindManyArgs = any, FindFirstArgs = any, FindUniqueArgs = any, CreateArgs = any, UpdateArgs = any, UpsertArgs = any, DeleteArgs = any, AggregateArgs = any, GroupByArgs = any> {
+export interface TableClient<T, WhereInput = any, _Select = any, Include = any, CreateInput = any, UpdateInput = any, FindManyArgs = any, FindFirstArgs = any, FindUniqueArgs = any, CreateArgs = any, UpdateArgs = any, UpsertArgs = any, DeleteArgs = any, AggregateArgs = any, GroupByArgs = any, CreateManyArgs = { data: CreateInput[]; skipDuplicates?: boolean; }, CreateManyAndReturnArgs = { data: CreateInput[]; skipDuplicates?: boolean; include?: Include; select?: _Select; omit?: any; }, UpdateManyArgs = { where?: WhereInput; data: UpdateInput; }, UpdateManyAndReturnArgs = { where?: WhereInput; data: UpdateInput; include?: Include; select?: _Select; omit?: any; }> {
   findMany(args?: FindManyArgs): Promise<T[]>;
   vectorSearch(args: {
     vector?: number[];
@@ -87,9 +87,11 @@ export interface TableClient<T, WhereInput = any, _Select = any, Include = any, 
   findUniqueOrThrow(args: FindUniqueArgs): Promise<T>;
   count(args?: { where?: WhereInput; }): Promise<number>;
   create(args: CreateArgs): Promise<T>;
-  createMany(args: { data: CreateInput[]; skipDuplicates?: boolean; }): Promise<{ count: number }>;
+  createMany(args: CreateManyArgs): Promise<{ count: number }>;
+  createManyAndReturn(args: CreateManyAndReturnArgs): Promise<T[]>;
   update(args: UpdateArgs): Promise<T>;
-  updateMany(args: { where?: WhereInput; data: UpdateInput; }): Promise<{ count: number }>;
+  updateMany(args: UpdateManyArgs): Promise<{ count: number }>;
+  updateManyAndReturn(args: UpdateManyAndReturnArgs): Promise<T[]>;
   delete(args: DeleteArgs): Promise<T>;
   deleteMany(args?: { where?: WhereInput; }): Promise<{ count: number }>;
   aggregate(args: AggregateArgs): Promise<any>;
@@ -211,7 +213,11 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
     content += `export type ${model.name}FindUniqueArgs = { where?: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
     if (!model.isView) {
       content += `export type ${model.name}CreateArgs = { data: ${model.name}CreateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+      content += `export type ${model.name}CreateManyArgs = { data: ${model.name}CreateInput[]; skipDuplicates?: boolean; };\n`;
+      content += `export type ${model.name}CreateManyAndReturnArgs = { data: ${model.name}CreateInput[]; skipDuplicates?: boolean; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
       content += `export type ${model.name}UpdateArgs = { where: ${model.name}WhereInput; data: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
+      content += `export type ${model.name}UpdateManyArgs = { where?: ${model.name}WhereInput; data: ${model.name}UpdateInput; };\n`;
+      content += `export type ${model.name}UpdateManyAndReturnArgs = { where?: ${model.name}WhereInput; data: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
       content += `export type ${model.name}UpsertArgs = { where: ${model.name}WhereInput; create: ${model.name}CreateInput; update: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
       content += `export type ${model.name}DeleteArgs = { where: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
     }
@@ -225,7 +231,7 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
     if (model.isView) {
       content += `export type ${model.name}ViewClient = ViewClient<\n  ${model.name},\n  ${model.name}WhereInput,\n  ${model.name}Select,\n  ${model.name}Include,\n  ${model.name}FindManyArgs,\n  ${model.name}FindFirstArgs,\n  ${model.name}FindUniqueArgs,\n  ${model.name}AggregateArgs,\n  ${model.name}GroupByArgs\n>;\n`;
     } else {
-      content += `export type ${model.name}TableClient = TableClient<\n  ${model.name},\n  ${model.name}WhereInput,\n  ${model.name}Select,\n  ${model.name}Include,\n  ${model.name}CreateInput,\n  ${model.name}UpdateInput,\n  ${model.name}FindManyArgs,\n  ${model.name}FindFirstArgs,\n  ${model.name}FindUniqueArgs,\n  ${model.name}CreateArgs,\n  ${model.name}UpdateArgs,\n  ${model.name}UpsertArgs,\n  ${model.name}DeleteArgs,\n  ${model.name}AggregateArgs,\n  ${model.name}GroupByArgs\n>;\n`;
+      content += `export type ${model.name}TableClient = TableClient<\n  ${model.name},\n  ${model.name}WhereInput,\n  ${model.name}Select,\n  ${model.name}Include,\n  ${model.name}CreateInput,\n  ${model.name}UpdateInput,\n  ${model.name}FindManyArgs,\n  ${model.name}FindFirstArgs,\n  ${model.name}FindUniqueArgs,\n  ${model.name}CreateArgs,\n  ${model.name}UpdateArgs,\n  ${model.name}UpsertArgs,\n  ${model.name}DeleteArgs,\n  ${model.name}AggregateArgs,\n  ${model.name}GroupByArgs,\n  ${model.name}CreateManyArgs,\n  ${model.name}CreateManyAndReturnArgs,\n  ${model.name}UpdateManyArgs,\n  ${model.name}UpdateManyAndReturnArgs\n>;\n`;
     }
 
     fs.writeFileSync(path.join(this.outputDir, `${model.name}.ts`), content);
@@ -274,7 +280,11 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
       content += `  export type ${model.name}FindUniqueArgs = ${model.name}Types.${model.name}FindUniqueArgs;\n`;
       if (!model.isView) {
         content += `  export type ${model.name}CreateArgs = ${model.name}Types.${model.name}CreateArgs;\n`;
+        content += `  export type ${model.name}CreateManyArgs = ${model.name}Types.${model.name}CreateManyArgs;\n`;
+        content += `  export type ${model.name}CreateManyAndReturnArgs = ${model.name}Types.${model.name}CreateManyAndReturnArgs;\n`;
         content += `  export type ${model.name}UpdateArgs = ${model.name}Types.${model.name}UpdateArgs;\n`;
+        content += `  export type ${model.name}UpdateManyArgs = ${model.name}Types.${model.name}UpdateManyArgs;\n`;
+        content += `  export type ${model.name}UpdateManyAndReturnArgs = ${model.name}Types.${model.name}UpdateManyAndReturnArgs;\n`;
         content += `  export type ${model.name}UpsertArgs = ${model.name}Types.${model.name}UpsertArgs;\n`;
         content += `  export type ${model.name}DeleteArgs = ${model.name}Types.${model.name}DeleteArgs;\n`;
         content += `  export type ${model.name}TableClient = ${model.name}Types.${model.name}TableClient;\n`;

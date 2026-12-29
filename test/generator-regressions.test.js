@@ -1487,7 +1487,19 @@ model Credential {
   assertIncludes(initPy, '"An5NotFoundError"');
   assertIncludes(credTs, 'cursor?: CredentialWhereInput; take?: number; skip?: number;');
   assertIncludes(credTs, 'cursor?: CredentialWhereInput; skip?: number;');
+  assertIncludes(credTs, 'export type CredentialCreateManyArgs = { data: CredentialCreateInput[]; skipDuplicates?: boolean; };');
+  assertIncludes(credTs, 'export type CredentialCreateManyAndReturnArgs = { data: CredentialCreateInput[]; skipDuplicates?: boolean; include?: CredentialInclude; select?: CredentialSelect; omit?: CredentialOmit; };');
+  assertIncludes(credTs, 'export type CredentialUpdateManyArgs = { where?: CredentialWhereInput; data: CredentialUpdateInput; };');
+  assertIncludes(credTs, 'export type CredentialUpdateManyAndReturnArgs = { where?: CredentialWhereInput; data: CredentialUpdateInput; include?: CredentialInclude; select?: CredentialSelect; omit?: CredentialOmit; };');
+  assertIncludes(indexTs, 'export type CredentialCreateManyAndReturnArgs = CredentialTypes.CredentialCreateManyAndReturnArgs;');
+  assertIncludes(indexTs, 'export type CredentialUpdateManyAndReturnArgs = CredentialTypes.CredentialUpdateManyAndReturnArgs;');
+  assertIncludes(baseTs, 'createManyAndReturn(args: CreateManyAndReturnArgs): Promise<T[]>;');
+  assertIncludes(baseTs, 'updateManyAndReturn(args: UpdateManyAndReturnArgs): Promise<T[]>;');
   assertIncludes(typesPy, '    cursor: Optional[CredentialWhereInput] = None');
+  assertIncludes(typesPy, 'class CredentialCreateManyAndReturnArgs:');
+  assertIncludes(typesPy, 'class CredentialUpdateManyAndReturnArgs:');
+  assertIncludes(initPy, 'CredentialCreateManyAndReturnArgs, CredentialUpdateManyAndReturnArgs,');
+  assertIncludes(initPy, '"CredentialCreateManyAndReturnArgs", "CredentialUpdateManyAndReturnArgs",');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

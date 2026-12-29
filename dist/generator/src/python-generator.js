@@ -177,6 +177,20 @@ class PythonGenerator {
             content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
             content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
             content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
+            if (!model.isView) {
+                content += `@dataclass\nclass ${name}CreateManyAndReturnArgs:\n    """ORM-style args for ${name}.create_many_and_return()."""\n`;
+                content += `    data: List[Union[${name}CreateInput, Dict[str, Any]]] = field(default_factory=list)\n`;
+                content += `    skip_duplicates: bool = False\n`;
+                content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
+                content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
+                content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
+                content += `@dataclass\nclass ${name}UpdateManyAndReturnArgs:\n    """ORM-style args for ${name}.update_many_and_return()."""\n`;
+                content += `    where: Optional[${name}WhereInput] = None\n`;
+                content += `    data: Optional[Union[${name}UpdateInput, Dict[str, Any]]] = None\n`;
+                content += `    select: Optional[Union[List[str], Dict[str, Any]]] = None\n`;
+                content += `    omit: Optional[Union['${name}Omit', Dict[str, Any]]] = None\n`;
+                content += `    include: Optional[Union['${name}Include', Dict[str, Any]]] = None\n\n`;
+            }
             // AggregateHavingInput
             content += `@dataclass\nclass ${name}AggregateHavingInput:\n    """Type-safe HAVING filter for ${name}.group_by() queries."""\n`;
             content += `    AND: Optional[Union['${name}AggregateHavingInput', List['${name}AggregateHavingInput']]] = None\n`;
@@ -492,6 +506,7 @@ class PythonGenerator {
             content += `    ${name}WhereInput, ${name}OrderByInput,\n`;
             if (!m.isView) {
                 content += `    ${name}CreateInput, ${name}UpdateInput,\n`;
+                content += `    ${name}CreateManyAndReturnArgs, ${name}UpdateManyAndReturnArgs,\n`;
             }
             content += `    ${name}AggregateHavingInput, ${name}GroupByArgs,\n`;
             content += `    ${name}Omit, ${name}Include, ${name}FindManyArgs, ${name}FindFirstArgs, ${name}FindUniqueArgs,\n`;
@@ -512,6 +527,7 @@ class PythonGenerator {
             content += `    "${name}WhereInput", "${name}OrderByInput",\n`;
             if (!m.isView) {
                 content += `    "${name}CreateInput", "${name}UpdateInput",\n`;
+                content += `    "${name}CreateManyAndReturnArgs", "${name}UpdateManyAndReturnArgs",\n`;
             }
             content += `    "${name}AggregateHavingInput", "${name}GroupByArgs",\n`;
             content += `    "${name}Omit", "${name}Include", "${name}FindManyArgs", "${name}FindFirstArgs", "${name}FindUniqueArgs",\n`;
