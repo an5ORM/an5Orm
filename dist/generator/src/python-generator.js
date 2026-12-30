@@ -226,12 +226,22 @@ class PythonGenerator {
             content += `    _avg: Optional[Dict[str, Union[int, float, IntFilter, NumberFilter, Dict[str, Any]]]] = None\n`;
             content += `    _min: Optional[Dict[str, Any]] = None\n`;
             content += `    _max: Optional[Dict[str, Any]] = None\n\n`;
+            // OrderByWithAggregationInput
+            content += `@dataclass\nclass ${name}OrderByWithAggregationInput:\n    """Type-safe ORDER BY for ${name}.group_by() supporting grouped fields and aggregates."""\n`;
+            for (const f of model.fields) {
+                content += `    ${this.toSnakeCase(f.name)}: Optional[Union[str, SortOrderInput, Dict[str, Any]]] = None\n`;
+            }
+            content += `    _count: Optional[Union[str, SortOrderInput, Dict[str, Union[str, SortOrderInput]]]] = None\n`;
+            content += `    _sum: Optional[Dict[str, Union[str, SortOrderInput]]] = None\n`;
+            content += `    _avg: Optional[Dict[str, Union[str, SortOrderInput]]] = None\n`;
+            content += `    _min: Optional[Dict[str, Union[str, SortOrderInput]]] = None\n`;
+            content += `    _max: Optional[Dict[str, Union[str, SortOrderInput]]] = None\n\n`;
             // GroupByArgs
             content += `@dataclass\nclass ${name}GroupByArgs:\n    """ORM-style args for ${name}.group_by()."""\n`;
             content += `    by: Union[str, List[str]]\n`;
             content += `    where: Optional[${name}WhereInput] = None\n`;
             content += `    having: Optional[${name}AggregateHavingInput] = None\n`;
-            content += `    order_by: Optional[Union[${name}OrderByInput, List[${name}OrderByInput], Dict[str, Any], List[Dict[str, Any]]]] = None\n`;
+            content += `    order_by: Optional[Union[${name}OrderByWithAggregationInput, ${name}OrderByInput, List[Union[${name}OrderByWithAggregationInput, ${name}OrderByInput]], Dict[str, Any], List[Dict[str, Any]]]] = None\n`;
             content += `    skip: int = 0\n`;
             content += `    take: Optional[int] = None\n`;
             content += `    _count: Optional[Union[bool, str, List[str], Dict[str, bool]]] = None\n`;
@@ -540,7 +550,7 @@ class PythonGenerator {
         content += '    StringFilter, IntFilter, NumberFilter, BoolFilter, DateTimeFilter, SortOrderInput,\n';
         for (const m of models) {
             const name = this.capitalize(m.name);
-            content += `    ${name}WhereInput, ${name}OrderByInput,\n`;
+            content += `    ${name}WhereInput, ${name}OrderByInput, ${name}OrderByWithAggregationInput,\n`;
             if (!m.isView) {
                 content += `    ${name}CreateInput, ${name}UpdateInput,\n`;
                 content += `    ${name}CreateManyAndReturnArgs, ${name}UpdateManyAndReturnArgs,\n`;
@@ -562,7 +572,7 @@ class PythonGenerator {
         for (const m of models) {
             const name = this.capitalize(m.name);
             content += `    "${m.name}",\n`;
-            content += `    "${name}WhereInput", "${name}OrderByInput",\n`;
+            content += `    "${name}WhereInput", "${name}OrderByInput", "${name}OrderByWithAggregationInput",\n`;
             if (!m.isView) {
                 content += `    "${name}CreateInput", "${name}UpdateInput",\n`;
                 content += `    "${name}CreateManyAndReturnArgs", "${name}UpdateManyAndReturnArgs",\n`;

@@ -1629,6 +1629,13 @@ model Leaderboard {
   assertIncludes(typesPy, '    score: Optional[Union[str, SortOrderInput, Dict[str, Any]]] = None');
   assertIncludes(initPy, 'SortOrderInput,');
   assertIncludes(initPy, '"SortOrderInput"');
+  assertIncludes(modelTs, 'export type LeaderboardOrderByWithAggregationInput = LeaderboardOrderByInput & { _count?:');
+  assertIncludes(modelTs, 'orderBy?: LeaderboardOrderByWithAggregationInput | LeaderboardOrderByWithAggregationInput[];');
+  assertIncludes(indexTs, 'export type LeaderboardOrderByWithAggregationInput = LeaderboardTypes.LeaderboardOrderByWithAggregationInput;');
+  assertIncludes(typesPy, 'class LeaderboardOrderByWithAggregationInput:');
+  assertIncludes(typesPy, '    _sum: Optional[Dict[str, Union[str, SortOrderInput]]] = None');
+  assertIncludes(initPy, 'LeaderboardOrderByWithAggregationInput,');
+  assertIncludes(initPy, '"LeaderboardOrderByWithAggregationInput"');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────
