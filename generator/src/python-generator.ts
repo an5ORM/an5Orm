@@ -546,8 +546,13 @@ export class PythonGenerator {
     content += '        return self.adapter.query_raw(sql, *params)\n\n';
     content += '    def execute_raw(self, sql: str, *params) -> int:\n';
     content += '        return self.adapter.execute_raw(sql, *params)\n\n';
-    content += '    def transaction(self, fn: Callable) -> Any:\n';
-    content += '        return self.adapter.transaction(fn)\n\n';
+    content += '    def transaction(\n';
+    content += '        self,\n';
+    content += '        fn: Callable,\n';
+    content += '        isolation_level: Optional[str] = None,\n';
+    content += '        timeout: Optional[float] = None,\n';
+    content += '    ) -> Any:\n';
+    content += '        return self.adapter.transaction(fn, isolation_level=isolation_level, timeout=timeout)\n\n';
     content += '    @property\n';
     content += '    def vector_store_only(self) -> bool:\n';
     content += '        return self.adapter.vector_store_only\n\n';

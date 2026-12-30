@@ -1533,6 +1533,33 @@ model Book {
   assertIncludes(typesPy, 'class BookCreateInput:\n    """Typed data for creating a new Book record."""\n    title: str\n    author_id: Optional[str] = None\n    author: Optional[Dict[str, Any]] = None');
 });
 
+test("generated TS and Python clients expose transaction isolationLevel and timeout options", async () => {
+  const outTs = path.join(tmpRoot, 'tx-opts-ts');
+  const outPy = path.join(tmpRoot, 'tx-opts-py', 'an5_metadata.py');
+  const models = await parse('tx-opts', `
+model Item {
+  id   VARCHAR(64) @id
+  name VARCHAR(80)
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const baseTs = fs.readFileSync(path.join(outTs, 'base.ts'), 'utf8');
+  const indexTs = fs.readFileSync(path.join(outTs, 'index.ts'), 'utf8');
+  assertIncludes(baseTs, "export type TransactionIsolationLevel = 'ReadUncommitted' | 'ReadCommitted' | 'RepeatableRead' | 'Serializable' | 'Snapshot';");
+  assertIncludes(baseTs, 'export type TransactionOptions = { isolationLevel?: TransactionIsolationLevel; timeout?: number; };');
+  assertIncludes(indexTs, 'export type TransactionIsolationLevel = BaseAn5.TransactionIsolationLevel;');
+  assertIncludes(indexTs, 'export type TransactionOptions = BaseAn5.TransactionOptions;');
+  assertIncludes(indexTs, '$transaction<R>(fn: (tx: An5Client) => Promise<R>, options?: An5.TransactionOptions): Promise<R>;');
+  assertIncludes(indexTs, '$begin(_options?: An5.TransactionOptions): Promise<An5Client>');
+
+  new PythonGenerator(outPy).generate(models);
+  const clientPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_client.py'), 'utf8');
+  assertIncludes(clientPy, 'isolation_level: Optional[str] = None');
+  assertIncludes(clientPy, 'timeout: Optional[float] = None');
+  assertIncludes(clientPy, 'return self.adapter.transaction(fn, isolation_level=isolation_level, timeout=timeout)');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()
