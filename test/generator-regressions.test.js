@@ -1555,9 +1555,13 @@ model Item {
 
   new PythonGenerator(outPy).generate(models);
   const clientPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_client.py'), 'utf8');
+  const initPy = fs.readFileSync(path.join(path.dirname(outPy), '__init__.py'), 'utf8');
+  assertIncludes(clientPy, 'An5DatabaseError, An5NotFoundError');
   assertIncludes(clientPy, 'isolation_level: Optional[str] = None');
   assertIncludes(clientPy, 'timeout: Optional[float] = None');
   assertIncludes(clientPy, 'return self.adapter.transaction(fn, isolation_level=isolation_level, timeout=timeout)');
+  assertIncludes(initPy, 'from .an5_client import An5Client, An5DatabaseError, An5NotFoundError');
+  assertIncludes(initPy, '"An5DatabaseError",');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

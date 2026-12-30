@@ -414,7 +414,7 @@ class PythonGenerator {
         // generated output dir, so no relative-import fallback here — a
         // relative fallback would be unresolvable and trip Pylance
         // `reportMissingImports` on every generated client.
-        content += 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata, An5NotFoundError\n\n';
+        content += 'from an5_adapter import An5Adapter, AdapterTableClient, ViewClient, create_an5_adapter, set_adapter_metadata, An5DatabaseError, An5NotFoundError\n\n';
         const metadataModule = this.metadataModule();
         content += 'try:\n';
         content += `    from .${metadataModule} import CONTRACT_VERSION, MODEL_TO_TABLE, MODEL_FIELDS, RELATION_MAP\n`;
@@ -537,13 +537,14 @@ class PythonGenerator {
             content += `    ${name}Omit, ${name}Include, ${name}FindManyArgs, ${name}FindFirstArgs, ${name}FindUniqueArgs,\n`;
         }
         content += ')\n';
-        content += 'from .an5_client import An5Client, An5NotFoundError\n\n';
+        content += 'from .an5_client import An5Client, An5DatabaseError, An5NotFoundError\n\n';
         content += '__all__ = [\n';
         content += '    "MODEL_TO_TABLE",\n';
         content += '    "MODEL_DESCRIPTIONS",\n';
         content += '    "MODEL_FIELDS",\n';
         content += '    "RELATION_MAP",\n';
         content += '    "An5Client",\n';
+        content += '    "An5DatabaseError",\n';
         content += '    "An5NotFoundError",\n';
         content += '    "StringFilter", "IntFilter", "NumberFilter", "BoolFilter", "DateTimeFilter",\n';
         for (const m of models) {
