@@ -32,6 +32,8 @@ export namespace An5 {
   export const An5ClientKnownRequestError: typeof An5KnownError = An5KnownError;
   export type An5ClientKnownRequestError = An5KnownError;
   export type SortOrder = 'asc' | 'desc';
+  export type NullsOrder = 'first' | 'last';
+  export type SortOrderInput = { sort: SortOrder; nulls?: NullsOrder; };
   export type QueryMode = 'default' | 'insensitive';
   export type StringFilter = { equals?: string; in?: string[]; notIn?: string[]; lt?: string; lte?: string; gt?: string; gte?: string; contains?: string; startsWith?: string; endsWith?: string; not?: string | StringFilter; mode?: QueryMode; };
   export type StringNullableFilter = { equals?: string | null; in?: (string | null)[]; notIn?: (string | null)[]; lt?: string; lte?: string; gt?: string; gte?: string; contains?: string; startsWith?: string; endsWith?: string; not?: string | StringNullableFilter | null; mode?: QueryMode; };
@@ -213,7 +215,7 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
 
     content += `export type ${model.name}ScalarFieldEnum = ${model.fields.map(f => `'${f.name}'`).join(' | ') || 'never'};\n`;
     content += `export type ${model.name}Omit = { ${model.fields.map(f => `${f.name}?: boolean`).join('; ')}${model.fields.length > 0 ? ';' : ''} };\n`;
-    content += `export type ${model.name}OrderByInput = { ${model.fields.map(f => `${f.name}?: An5.SortOrder`).join('; ')} };\n`;
+    content += `export type ${model.name}OrderByInput = { ${model.fields.map(f => `${f.name}?: ${f.isOptional ? 'An5.SortOrder | An5.SortOrderInput' : 'An5.SortOrder'}`).join('; ')} };\n`;
     content += `export type ${model.name}FindManyArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; cursor?: ${model.name}WhereInput; take?: number; skip?: number; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
     content += `export type ${model.name}FindFirstArgs = { where?: ${model.name}WhereInput; orderBy?: ${model.name}OrderByInput | ${model.name}OrderByInput[]; cursor?: ${model.name}WhereInput; skip?: number; distinct?: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
     content += `export type ${model.name}FindUniqueArgs = { where?: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
@@ -255,6 +257,8 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
 
     content += `\nexport namespace An5 {\n`;
     content += `  export type SortOrder = BaseAn5.SortOrder;\n`;
+    content += `  export type NullsOrder = BaseAn5.NullsOrder;\n`;
+    content += `  export type SortOrderInput = BaseAn5.SortOrderInput;\n`;
     content += `  export type QueryMode = BaseAn5.QueryMode;\n`;
     content += `  export type StringFilter = BaseAn5.StringFilter;\n`;
     content += `  export type StringNullableFilter = BaseAn5.StringNullableFilter;\n`;

@@ -1600,6 +1600,37 @@ model EventItem {
   assertIncludes(clientPy, 'self.adapter.emit(event, *args)');
 });
 
+test('TypeScript and Python generators emit NullsOrder and SortOrderInput for orderBy', async () => {
+  const outTs = path.join(tmpRoot, 'ts-sort-nulls');
+  const outPy = path.join(tmpRoot, 'py-sort-nulls', 'an5_metadata.py');
+  const models = await parse('sort-nulls-gen', `
+model Leaderboard {
+  id    VARCHAR(64) @id
+  score INTEGER?
+  @@map("leaderboards")
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const baseTs = fs.readFileSync(path.join(outTs, 'base.ts'), 'utf8');
+  const modelTs = fs.readFileSync(path.join(outTs, 'Leaderboard.ts'), 'utf8');
+  const indexTs = fs.readFileSync(path.join(outTs, 'index.ts'), 'utf8');
+  assertIncludes(baseTs, "export type NullsOrder = 'first' | 'last';");
+  assertIncludes(baseTs, 'export type SortOrderInput = { sort: SortOrder; nulls?: NullsOrder; };');
+  assertIncludes(modelTs, 'export type LeaderboardOrderByInput = { id?: An5.SortOrder; score?: An5.SortOrder | An5.SortOrderInput };');
+  assertIncludes(indexTs, 'export type NullsOrder = BaseAn5.NullsOrder;');
+  assertIncludes(indexTs, 'export type SortOrderInput = BaseAn5.SortOrderInput;');
+
+  new PythonGenerator(outPy).generate(models);
+  const pyDir = path.dirname(outPy);
+  const typesPy = fs.readFileSync(path.join(pyDir, 'an5_orm_types.py'), 'utf8');
+  const initPy = fs.readFileSync(path.join(pyDir, '__init__.py'), 'utf8');
+  assertIncludes(typesPy, 'class SortOrderInput:\n    """Type-safe sort direction with optional NULLS placement (\'first\' or \'last\')."""\n    sort: str = "asc"\n    nulls: Optional[str] = None');
+  assertIncludes(typesPy, '    score: Optional[Union[str, SortOrderInput, Dict[str, Any]]] = None');
+  assertIncludes(initPy, 'SortOrderInput,');
+  assertIncludes(initPy, '"SortOrderInput"');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

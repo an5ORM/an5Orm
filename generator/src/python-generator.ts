@@ -94,6 +94,8 @@ export class PythonGenerator {
 
     content += `@dataclass\nclass DateTimeFilter:\n    """Type-safe filter for datetime fields."""\n    equals: Optional[datetime] = None\n    not_: Optional[datetime] = None\n    in_: Optional[List[datetime]] = None\n    not_in: Optional[List[datetime]] = None\n    gt: Optional[datetime] = None\n    gte: Optional[datetime] = None\n    lt: Optional[datetime] = None\n    lte: Optional[datetime] = None\n\n`;
 
+    content += `@dataclass\nclass SortOrderInput:\n    """Type-safe sort direction with optional NULLS placement (\'first\' or \'last\')."""\n    sort: str = "asc"\n    nulls: Optional[str] = None\n\n`;
+
     // Per-model types
     for (const model of models) {
       const name = this.capitalize(model.name);
@@ -118,9 +120,9 @@ export class PythonGenerator {
       content += '\n';
 
       // OrderByInput
-      content += `@dataclass\nclass ${name}OrderByInput:\n    """Type-safe ORDER BY for ${name} queries. Value: 'asc' or 'desc'."""\n`;
+      content += `@dataclass\nclass ${name}OrderByInput:\n    """Type-safe ORDER BY for ${name} queries. Value: 'asc', 'desc', or SortOrderInput."""\n`;
       for (const f of model.fields) {
-        content += `    ${this.toSnakeCase(f.name)}: Optional[str] = None\n`;
+        content += `    ${this.toSnakeCase(f.name)}: Optional[Union[str, SortOrderInput, Dict[str, Any]]] = None\n`;
       }
       content += '\n';
 
@@ -189,7 +191,7 @@ export class PythonGenerator {
       // FindManyArgs
       content += `@dataclass\nclass ${name}FindManyArgs:\n    """ORM-style args for ${name}.find_many()."""\n`;
       content += `    where: Optional[${name}WhereInput] = None\n`;
-      content += `    order_by: Optional[${name}OrderByInput] = None\n`;
+      content += `    order_by: Optional[Union[${name}OrderByInput, List[${name}OrderByInput], Dict[str, Any], List[Dict[str, Any]]]] = None\n`;
       content += `    cursor: Optional[${name}WhereInput] = None\n`;
       content += `    take: Optional[int] = None\n`;
       content += `    skip: int = 0\n`;
@@ -201,7 +203,7 @@ export class PythonGenerator {
       // FindFirstArgs
       content += `@dataclass\nclass ${name}FindFirstArgs:\n    """ORM-style args for ${name}.find_first()."""\n`;
       content += `    where: Optional[${name}WhereInput] = None\n`;
-      content += `    order_by: Optional[${name}OrderByInput] = None\n`;
+      content += `    order_by: Optional[Union[${name}OrderByInput, List[${name}OrderByInput], Dict[str, Any], List[Dict[str, Any]]]] = None\n`;
       content += `    cursor: Optional[${name}WhereInput] = None\n`;
       content += `    skip: int = 0\n`;
       content += `    distinct: Optional[Union[str, List[str]]] = None\n`;
@@ -252,7 +254,7 @@ export class PythonGenerator {
       content += `    by: Union[str, List[str]]\n`;
       content += `    where: Optional[${name}WhereInput] = None\n`;
       content += `    having: Optional[${name}AggregateHavingInput] = None\n`;
-      content += `    order_by: Optional[Union[${name}OrderByInput, List[${name}OrderByInput]]] = None\n`;
+      content += `    order_by: Optional[Union[${name}OrderByInput, List[${name}OrderByInput], Dict[str, Any], List[Dict[str, Any]]]] = None\n`;
       content += `    skip: int = 0\n`;
       content += `    take: Optional[int] = None\n`;
       content += `    _count: Optional[Union[bool, str, List[str], Dict[str, bool]]] = None\n`;
@@ -584,7 +586,7 @@ export class PythonGenerator {
     content += `from .${this.metadataModule()} import MODEL_TO_TABLE, MODEL_DESCRIPTIONS, MODEL_FIELDS, RELATION_MAP\n`;
     content += 'from .an5_models import *\n';
     content += 'from .an5_orm_types import (\n';
-    content += '    StringFilter, IntFilter, NumberFilter, BoolFilter, DateTimeFilter,\n';
+    content += '    StringFilter, IntFilter, NumberFilter, BoolFilter, DateTimeFilter, SortOrderInput,\n';
     for (const m of models) {
       const name = this.capitalize(m.name);
       content += `    ${name}WhereInput, ${name}OrderByInput,\n`;
@@ -605,7 +607,7 @@ export class PythonGenerator {
     content += '    "An5Client",\n';
     content += '    "An5DatabaseError",\n';
     content += '    "An5NotFoundError",\n';
-    content += '    "StringFilter", "IntFilter", "NumberFilter", "BoolFilter", "DateTimeFilter",\n';
+    content += '    "StringFilter", "IntFilter", "NumberFilter", "BoolFilter", "DateTimeFilter", "SortOrderInput",\n';
 
     for (const m of models) {
       const name = this.capitalize(m.name);
