@@ -490,6 +490,16 @@ test('parseWhere supports mode insensitive in sql-utils', () => {
   assertEq(nullNotInParams.name_notin_0, 'Alice');
   assertEq(parseWhere('user', { name: { in: [null] } }, {}), '[name] IS NULL');
   assertEq(parseWhere('user', { name: { notIn: [null] } }, {}), '[name] IS NOT NULL');
+
+  const wildParams = {};
+  const wildSql = parseWhere('user', { name: { contains: '50%_![off]', mode: 'insensitive' } }, wildParams);
+  assertEq(wildSql, "LOWER([name]) LIKE LOWER(@name_contains) ESCAPE '!'");
+  assertEq(wildParams.name_contains, '%50!%!_!!![off]%');
+
+  const startParams = {};
+  const startSql = parseWhere('user', { name: { startsWith: 'a_b' } }, startParams);
+  assertEq(startSql, "[name] LIKE @name_startsWith ESCAPE '!'");
+  assertEq(startParams.name_startsWith, 'a!_b%');
 });
 
 // ─── buildOrderBy tests ──────────────────────────────────────────────────────
@@ -511,6 +521,13 @@ test('multiple fields', () => {
   assertIncludes(sql, '[name] ASC');
   assertIncludes(sql, '[age] DESC');
   assertIncludes(sql, ', ');
+});
+
+test('SortOrderInput supports nulls first and last on SQL Server', () => {
+  assertEq(buildOrderBy({ bio: { sort: 'desc', nulls: 'last' } }), ' ORDER BY CASE WHEN [bio] IS NULL THEN 1 ELSE 0 END ASC, [bio] DESC');
+  assertEq(buildOrderBy({ bio: { sort: 'asc', nulls: 'first' } }), ' ORDER BY CASE WHEN [bio] IS NULL THEN 0 ELSE 1 END ASC, [bio] ASC');
+  assertEq(buildOrderBy({ bio: { sort: 'desc' }, ignored: undefined, nil: null }), ' ORDER BY [bio] DESC');
+  assert.throws(() => buildOrderBy({ bio: { sort: 'asc', nulls: 'middle' } }), /Invalid orderBy nulls option/);
 });
 
 test('null returns empty', () => {

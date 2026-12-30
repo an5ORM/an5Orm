@@ -116,6 +116,20 @@ function resolveModelEntry<T>(map: Record<string, T> | undefined, modelName: str
   return undefined;
 }
 
+function escapeLikePattern(raw: string): { value: string; escaped: boolean } {
+  const needsEscape =
+    raw.includes("%") || raw.includes("_") || raw.includes("[");
+  if (!needsEscape) {
+    return { value: raw, escaped: false };
+  }
+  const escaped = raw
+    .replace(/!/g, "!!")
+    .replace(/%/g, "!%")
+    .replace(/_/g, "!_")
+    .replace(/\[/g, "![");
+  return { value: escaped, escaped: true };
+}
+
 export function buildOrderBy(orderBy: any): string {
   if (!orderBy) return "";
   const orderClauses: string[] = [];
@@ -123,8 +137,26 @@ export function buildOrderBy(orderBy: any): string {
 
   for (const orderObj of orderByArr) {
     if (orderObj && typeof orderObj === "object") {
-      for (const [k, dir] of Object.entries(orderObj)) {
-        orderClauses.push(`${quoteIdentifier(k)} ${normalizeSortDirection(dir)}`);
+      for (const [k, rawSpec] of Object.entries(orderObj)) {
+        if (rawSpec === undefined || rawSpec === null) continue;
+        const col = quoteIdentifier(k);
+        if (isPlainObject(rawSpec)) {
+          const dir = normalizeSortDirection(rawSpec.sort);
+          const rawNulls = rawSpec.nulls;
+          if (rawNulls === undefined || rawNulls === null) {
+            orderClauses.push(`${col} ${dir}`);
+          } else {
+            const nullsUpper = typeof rawNulls === "string" ? rawNulls.toUpperCase() : "";
+            if (nullsUpper !== "FIRST" && nullsUpper !== "LAST") {
+              throw new Error(`Invalid orderBy nulls option '${String(rawNulls)}'; expected 'first' or 'last'`);
+            }
+            const nullRank = nullsUpper === "FIRST" ? 0 : 1;
+            const nonNullRank = nullsUpper === "FIRST" ? 1 : 0;
+            orderClauses.push(`CASE WHEN ${col} IS NULL THEN ${nullRank} ELSE ${nonNullRank} END ASC, ${col} ${dir}`);
+          }
+        } else {
+          orderClauses.push(`${col} ${normalizeSortDirection(rawSpec)}`);
+        }
       }
     }
   }
@@ -362,23 +394,29 @@ export function parseWhere(
               if (typeof opVal !== "string") {
                 throw new Error(`Filter operator 'contains' on field '${key}' must be a string`);
               }
+              const escaped = escapeLikePattern(opVal);
               const pName = `${paramName}_contains`;
-              params[pName] = `%${opVal}%`;
-              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})` : `${col} LIKE @${pName}`);
+              params[pName] = `%${escaped.value}%`;
+              const escClause = escaped.escaped ? " ESCAPE '!'" : "";
+              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})${escClause}` : `${col} LIKE @${pName}${escClause}`);
             } else if (op === "startsWith") {
               if (typeof opVal !== "string") {
                 throw new Error(`Filter operator 'startsWith' on field '${key}' must be a string`);
               }
+              const escaped = escapeLikePattern(opVal);
               const pName = `${paramName}_startsWith`;
-              params[pName] = `${opVal}%`;
-              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})` : `${col} LIKE @${pName}`);
+              params[pName] = `${escaped.value}%`;
+              const escClause = escaped.escaped ? " ESCAPE '!'" : "";
+              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})${escClause}` : `${col} LIKE @${pName}${escClause}`);
             } else if (op === "endsWith") {
               if (typeof opVal !== "string") {
                 throw new Error(`Filter operator 'endsWith' on field '${key}' must be a string`);
               }
+              const escaped = escapeLikePattern(opVal);
               const pName = `${paramName}_endsWith`;
-              params[pName] = `%${opVal}`;
-              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})` : `${col} LIKE @${pName}`);
+              params[pName] = `%${escaped.value}`;
+              const escClause = escaped.escaped ? " ESCAPE '!'" : "";
+              conditions.push(insensitive ? `LOWER(${col}) LIKE LOWER(@${pName})${escClause}` : `${col} LIKE @${pName}${escClause}`);
             } else if (op === "not") {
               if (opVal === null) {
                 conditions.push(`${col} IS NOT NULL`);
