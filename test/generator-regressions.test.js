@@ -1672,6 +1672,30 @@ model Membership {
   assertIncludes(initPy, '"MembershipTenantIdEmailCompoundUniqueInput"');
 });
 
+test('TypeScript AggregateArgs and GroupByArgs accept string, array, and boolean-map selectors', async () => {
+  const outTs = path.join(tmpRoot, 'ts-agg-selectors');
+  const models = await parse('agg-selectors-gen', `
+model Metric {
+  id     VARCHAR(64) @id
+  status VARCHAR(32)
+  amount INTEGER
+  note   VARCHAR(255)?
+  @@map("metrics")
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const modelTs = fs.readFileSync(path.join(outTs, 'Metric.ts'), 'utf8');
+  assertIncludes(
+    modelTs,
+    "_count?: true | '_all' | { _all?: true; id?: true; status?: true; amount?: true; note?: true } | MetricScalarFieldEnum | ('_all' | MetricScalarFieldEnum)[];",
+  );
+  assertIncludes(modelTs, "_sum?: { amount?: true } | 'amount' | ('amount')[];");
+  assertIncludes(modelTs, "_avg?: { amount?: true } | 'amount' | ('amount')[];");
+  assertIncludes(modelTs, '_min?: { id?: true; status?: true; amount?: true; note?: true } | MetricScalarFieldEnum | MetricScalarFieldEnum[];');
+  assertIncludes(modelTs, '_max?: { id?: true; status?: true; amount?: true; note?: true } | MetricScalarFieldEnum | MetricScalarFieldEnum[];');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

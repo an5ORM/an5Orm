@@ -234,12 +234,26 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
             content += `export type ${model.name}UpsertArgs = { where: ${model.name}WhereInput; create: ${model.name}CreateInput; update: ${model.name}UpdateInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
             content += `export type ${model.name}DeleteArgs = { where: ${model.name}WhereInput; include?: ${model.name}Include; select?: ${model.name}Select; omit?: ${model.name}Omit; };\n`;
         }
-        content += `export type ${model.name}AggregateArgs = { where?: ${model.name}WhereInput; _count?: true | { _all?: true; ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _sum?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _avg?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _min?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _max?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; };\n`;
-        const numericHavingFields = model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: An5.NumberFilter | number`).join('; ');
+        const numericFields = model.fields.filter(f => this.normalizeType(f.type) === 'number');
+        const numericMapShape = numericFields.map(f => `${f.name}?: true`).join('; ');
+        const numericNameUnion = numericFields.map(f => `'${f.name}'`).join(' | ');
+        const allMapShape = model.fields.map(f => `${f.name}?: true`).join('; ');
+        const scalarEnum = `${model.name}ScalarFieldEnum`;
+        const countSelectorType = model.fields.length > 0
+            ? `true | '_all' | { _all?: true; ${allMapShape} } | ${scalarEnum} | ('_all' | ${scalarEnum})[]`
+            : `true | '_all' | '_all'[] | { _all?: true; }`;
+        const numericSelectorType = numericNameUnion
+            ? `{ ${numericMapShape} } | ${numericNameUnion} | (${numericNameUnion})[]`
+            : `{ ${numericMapShape} }`;
+        const allSelectorType = model.fields.length > 0
+            ? `{ ${allMapShape} } | ${scalarEnum} | ${scalarEnum}[]`
+            : `{ ${allMapShape} }`;
+        content += `export type ${model.name}AggregateArgs = { where?: ${model.name}WhereInput; _count?: ${countSelectorType}; _sum?: ${numericSelectorType}; _avg?: ${numericSelectorType}; _min?: ${allSelectorType}; _max?: ${allSelectorType}; };\n`;
+        const numericHavingFields = numericFields.map(f => `${f.name}?: An5.NumberFilter | number`).join('; ');
         const scalarHavingFields = model.fields.map(f => `${f.name}?: any`).join('; ');
         const groupedScalarFields = model.fields.map(f => `${f.name}?: ${this.inputType(f.type)} | ${this.getFieldFilterType(f)}${f.isOptional ? ' | null' : ''}`).join('; ');
         content += `export type ${model.name}AggregateHavingInput = { AND?: ${model.name}AggregateHavingInput | ${model.name}AggregateHavingInput[]; OR?: ${model.name}AggregateHavingInput[]; NOT?: ${model.name}AggregateHavingInput | ${model.name}AggregateHavingInput[]; ${groupedScalarFields ? `${groupedScalarFields}; ` : ''}_count?: { _all?: An5.NumberFilter | number; ${model.fields.map(f => `${f.name}?: An5.NumberFilter | number`).join('; ')} }; _sum?: { ${numericHavingFields} }; _avg?: { ${numericHavingFields} }; _min?: { ${scalarHavingFields} }; _max?: { ${scalarHavingFields} }; };\n`;
-        content += `export type ${model.name}GroupByArgs = { by: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; where?: ${model.name}WhereInput; having?: ${model.name}AggregateHavingInput; orderBy?: ${model.name}OrderByWithAggregationInput | ${model.name}OrderByWithAggregationInput[]; skip?: number; take?: number; _count?: true | { _all?: true; ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _sum?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _avg?: { ${model.fields.filter(f => this.normalizeType(f.type) === 'number').map(f => `${f.name}?: true`).join('; ')} }; _min?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; _max?: { ${model.fields.map(f => `${f.name}?: true`).join('; ')} }; };\n`;
+        content += `export type ${model.name}GroupByArgs = { by: ${model.name}ScalarFieldEnum | ${model.name}ScalarFieldEnum[]; where?: ${model.name}WhereInput; having?: ${model.name}AggregateHavingInput; orderBy?: ${model.name}OrderByWithAggregationInput | ${model.name}OrderByWithAggregationInput[]; skip?: number; take?: number; _count?: ${countSelectorType}; _sum?: ${numericSelectorType}; _avg?: ${numericSelectorType}; _min?: ${allSelectorType}; _max?: ${allSelectorType}; };\n`;
         if (model.isView) {
             content += `export type ${model.name}ViewClient = ViewClient<\n  ${model.name},\n  ${model.name}WhereInput,\n  ${model.name}Select,\n  ${model.name}Include,\n  ${model.name}FindManyArgs,\n  ${model.name}FindFirstArgs,\n  ${model.name}FindUniqueArgs,\n  ${model.name}AggregateArgs,\n  ${model.name}GroupByArgs\n>;\n`;
         }
