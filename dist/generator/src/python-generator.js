@@ -496,6 +496,17 @@ class PythonGenerator {
         content += '        return self\n\n';
         content += '    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:\n';
         content += '        self.close()\n\n';
+        content += '    def use(self, middleware: Callable[[Dict[str, Any]], Any]) -> \'An5Client\':\n';
+        content += '        self.adapter.use(middleware)\n';
+        content += '        return self\n\n';
+        content += '    def on(self, event: str, callback: Callable[..., Any]) -> \'An5Client\':\n';
+        content += '        self.adapter.on(event, callback)\n';
+        content += '        return self\n\n';
+        content += '    def off(self, event: str, callback: Callable[..., Any]) -> \'An5Client\':\n';
+        content += '        self.adapter.off(event, callback)\n';
+        content += '        return self\n\n';
+        content += '    def emit(self, event: str, *args: Any) -> None:\n';
+        content += '        self.adapter.emit(event, *args)\n\n';
         content += '    def query_raw(self, sql: str, *params) -> List[Dict]:\n';
         content += '        return self.adapter.query_raw(sql, *params)\n\n';
         content += '    def execute_raw(self, sql: str, *params) -> int:\n';

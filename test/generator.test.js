@@ -294,6 +294,9 @@ testIf(hasAn5Client, 'an5Client/python files exist and have An5Client & models',
 
   const clientContent = fs.readFileSync(path.join(pyDir, 'an5_client.py'), 'utf8');
   assertIncludes(clientContent, 'class An5Client:');
+  assertIncludes(clientContent, 'def use(self, middleware:');
+  assertIncludes(clientContent, 'def on(self, event: str, callback:');
+  assertIncludes(clientContent, 'def off(self, event: str, callback:');
   assertIncludes(clientContent, 'self.users: AdapterTableClient');
   assertIncludes(clientContent, 'from an5_adapter import An5Adapter');
   assert.ok(!clientContent.includes('.an5_adapter'), 'Generated client must not reference missing .an5_adapter module (Pylance reportMissingImports)');

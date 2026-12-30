@@ -1564,6 +1564,42 @@ model Item {
   assertIncludes(initPy, '"An5DatabaseError",');
 });
 
+test("generated TS and Python clients expose $use/$on/$off middleware and telemetry hooks", async () => {
+  const outTs = path.join(tmpRoot, 'mw-events-ts');
+  const outPy = path.join(tmpRoot, 'mw-events-py', 'an5_metadata.py');
+  const models = await parse('mw-events', `
+model EventItem {
+  id   VARCHAR(64) @id
+  name VARCHAR(80)
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const baseTs = fs.readFileSync(path.join(outTs, 'base.ts'), 'utf8');
+  const indexTs = fs.readFileSync(path.join(outTs, 'index.ts'), 'utf8');
+  assertIncludes(baseTs, 'export type An5MiddlewareParams = { model?: string; action: string; args: any; run: (args?: any) => Promise<any>; };');
+  assertIncludes(baseTs, 'export type An5Middleware = (params: An5MiddlewareParams) => Promise<any>;');
+  assertIncludes(baseTs, 'export type An5QueryEvent = { timestamp: Date; query: string; params?: Record<string, any>; duration: number; dialect: string; };');
+  assertIncludes(baseTs, 'export type An5ErrorEvent = { timestamp: Date; query: string; params?: Record<string, any>; duration: number; dialect: string; error: Error; message: string; };');
+  assertIncludes(indexTs, 'export type An5Middleware = BaseAn5.An5Middleware;');
+  assertIncludes(indexTs, 'export type An5QueryEvent = BaseAn5.An5QueryEvent;');
+  assertIncludes(indexTs, "$on(event: 'query', callback: (event: An5.An5QueryEvent) => void): this;");
+  assertIncludes(indexTs, "$on(event: 'error', callback: (event: An5.An5ErrorEvent) => void): this;");
+  assertIncludes(indexTs, "$off(event: 'query', callback: (event: An5.An5QueryEvent) => void): this;");
+  assertIncludes(indexTs, '$use(_middleware: An5.An5Middleware): this { return this; }');
+
+  new PythonGenerator(outPy).generate(models);
+  const clientPy = fs.readFileSync(path.join(path.dirname(outPy), 'an5_client.py'), 'utf8');
+  assertIncludes(clientPy, "def use(self, middleware: Callable[[Dict[str, Any]], Any]) -> 'An5Client':");
+  assertIncludes(clientPy, 'self.adapter.use(middleware)');
+  assertIncludes(clientPy, "def on(self, event: str, callback: Callable[..., Any]) -> 'An5Client':");
+  assertIncludes(clientPy, 'self.adapter.on(event, callback)');
+  assertIncludes(clientPy, "def off(self, event: str, callback: Callable[..., Any]) -> 'An5Client':");
+  assertIncludes(clientPy, 'self.adapter.off(event, callback)');
+  assertIncludes(clientPy, 'def emit(self, event: str, *args: Any) -> None:');
+  assertIncludes(clientPy, 'self.adapter.emit(event, *args)');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()
