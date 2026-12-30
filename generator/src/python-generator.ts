@@ -63,6 +63,40 @@ export class PythonGenerator {
     }
   }
 
+  private getCompoundUniqueEntries(model: Model): Array<{
+    snakeKey: string;
+    className: string;
+    fields: Array<{ snakeName: string; pyType: string }>;
+  }> {
+    if (!model.compoundUniques || model.compoundUniques.length === 0) return [];
+    const modelName = this.capitalize(model.name);
+    const taken = new Set<string>([
+      'AND',
+      'OR',
+      'NOT',
+      ...model.fields.map(f => this.toSnakeCase(f.name)),
+      ...model.relations.map(r => this.toSnakeCase(r.name)),
+    ]);
+    const fieldMap = new Map(model.fields.map(f => [f.name, f]));
+    const entries: Array<{ snakeKey: string; className: string; fields: Array<{ snakeName: string; pyType: string }> }> = [];
+    for (const compound of model.compoundUniques) {
+      const snakeKey = compound.map(f => this.toSnakeCase(f)).join('_');
+      if (!snakeKey || taken.has(snakeKey)) continue;
+      taken.add(snakeKey);
+      const className = `${modelName}${compound.map(f => this.capitalize(f)).join('')}CompoundUniqueInput`;
+      const fields = compound.map((fName) => {
+        const field = fieldMap.get(fName);
+        let pyType = field ? this.mapPyType(field) : 'Any';
+        if (field && fieldKind(field, this.provider) === 'date') {
+          pyType = 'Union[datetime, str]';
+        }
+        return { snakeName: this.toSnakeCase(fName), pyType };
+      });
+      entries.push({ snakeKey, className, fields });
+    }
+    return entries;
+  }
+
   private getPyWhereFieldType(field: Field): string {
     switch (fieldKind(field, this.provider)) {
       case 'date': return 'Union[datetime, str, DateTimeFilter]';
@@ -101,6 +135,16 @@ export class PythonGenerator {
       const name = this.capitalize(model.name);
       content += `# ─── ${name} ORM Types ────────────────────────────────────────────────────────\n\n`;
 
+      const compoundEntries = this.getCompoundUniqueEntries(model);
+      for (const entry of compoundEntries) {
+        content += `@dataclass\nclass ${entry.className}:\n    """Compound unique selector for ${name}."""\n`;
+        for (const cf of entry.fields) {
+          content += `    ${cf.snakeName}: Optional[${cf.pyType}] = None\n`;
+        }
+        if (entry.fields.length === 0) content += '    pass\n';
+        content += '\n';
+      }
+
       // WhereInput
       content += `@dataclass\nclass ${name}WhereInput:\n    """Type-safe WHERE filter for ${name} queries."""\n`;
       content += `    AND: Optional[List['${name}WhereInput']] = None\n`;
@@ -116,6 +160,9 @@ export class PythonGenerator {
         if (!scalarSnakeNames.has(relSnake)) {
           content += `    ${relSnake}: Optional[Dict[str, Any]] = None\n`;
         }
+      }
+      for (const entry of compoundEntries) {
+        content += `    ${entry.snakeKey}: Optional[Union['${entry.className}', Dict[str, Any]]] = None\n`;
       }
       content += '\n';
 
@@ -600,7 +647,8 @@ export class PythonGenerator {
     content += '    StringFilter, IntFilter, NumberFilter, BoolFilter, DateTimeFilter, SortOrderInput,\n';
     for (const m of models) {
       const name = this.capitalize(m.name);
-      content += `    ${name}WhereInput, ${name}OrderByInput, ${name}OrderByWithAggregationInput,\n`;
+      const compoundNames = this.getCompoundUniqueEntries(m).map(e => `${e.className}, `).join('');
+      content += `    ${compoundNames}${name}WhereInput, ${name}OrderByInput, ${name}OrderByWithAggregationInput,\n`;
       if (!m.isView) {
         content += `    ${name}CreateInput, ${name}UpdateInput,\n`;
         content += `    ${name}CreateManyAndReturnArgs, ${name}UpdateManyAndReturnArgs,\n`;
@@ -622,8 +670,9 @@ export class PythonGenerator {
 
     for (const m of models) {
       const name = this.capitalize(m.name);
+      const compoundQuoted = this.getCompoundUniqueEntries(m).map(e => `"${e.className}", `).join('');
       content += `    "${m.name}",\n`;
-      content += `    "${name}WhereInput", "${name}OrderByInput", "${name}OrderByWithAggregationInput",\n`;
+      content += `    ${compoundQuoted}"${name}WhereInput", "${name}OrderByInput", "${name}OrderByWithAggregationInput",\n`;
       if (!m.isView) {
         content += `    "${name}CreateInput", "${name}UpdateInput",\n`;
         content += `    "${name}CreateManyAndReturnArgs", "${name}UpdateManyAndReturnArgs",\n`;

@@ -1640,6 +1640,38 @@ model Leaderboard {
   assertIncludes(initPy, '"LeaderboardOrderByWithAggregationInput"');
 });
 
+test('TypeScript and Python generators emit typed compound unique filters on WhereInput', async () => {
+  const outTs = path.join(tmpRoot, 'ts-compound-uniq');
+  const outPy = path.join(tmpRoot, 'py-compound-uniq', 'an5_metadata.py');
+  const models = await parse('compound-uniq-gen', `
+model Membership {
+  id        VARCHAR(64) @id
+  tenantId  VARCHAR(64)
+  email     VARCHAR(255)
+  expiresAt TIMESTAMP?
+  @@unique([tenantId, email])
+  @@unique([tenantId, expiresAt])
+  @@map("memberships")
+}
+`, 'postgres');
+
+  new CodeGenerator(outTs).generate(models);
+  const modelTs = fs.readFileSync(path.join(outTs, 'Membership.ts'), 'utf8');
+  assertIncludes(modelTs, 'tenantId_email?: { tenantId: string; email: string };');
+  assertIncludes(modelTs, 'tenantId_expiresAt?: { tenantId: string; expiresAt: Date | string | null };');
+
+  new PythonGenerator(outPy).generate(models);
+  const pyDir = path.dirname(outPy);
+  const typesPy = fs.readFileSync(path.join(pyDir, 'an5_orm_types.py'), 'utf8');
+  const initPy = fs.readFileSync(path.join(pyDir, '__init__.py'), 'utf8');
+  assertIncludes(typesPy, 'class MembershipTenantIdEmailCompoundUniqueInput:');
+  assertIncludes(typesPy, '    tenant_id: Optional[str] = None');
+  assertIncludes(typesPy, '    expires_at: Optional[Union[datetime, str]] = None');
+  assertIncludes(typesPy, "tenant_id_email: Optional[Union['MembershipTenantIdEmailCompoundUniqueInput', Dict[str, Any]]] = None");
+  assertIncludes(initPy, 'MembershipTenantIdEmailCompoundUniqueInput,');
+  assertIncludes(initPy, '"MembershipTenantIdEmailCompoundUniqueInput"');
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

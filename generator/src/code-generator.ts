@@ -188,7 +188,12 @@ export interface ViewClient<T, WhereInput = any, _Select = any, Include = any, F
     if (model.compoundUniques) {
       for (const compound of model.compoundUniques) {
         const keyName = compound.join('_');
-        content += `  ${keyName}?: { ${compound.map(f => `${f}: ${model.fields.find(mf => mf.name === f)?.type || 'any'}`).join('; ')} };\n`;
+        const memberTypes = compound.map((f) => {
+          const mf = model.fields.find(field => field.name === f);
+          const base = mf ? this.inputType(mf.type) : 'any';
+          return `${f}: ${mf?.isOptional ? `${base} | null` : base}`;
+        }).join('; ');
+        content += `  ${keyName}?: { ${memberTypes} };\n`;
       }
     }
     content += `};\n\n`;
