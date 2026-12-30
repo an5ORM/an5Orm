@@ -1634,6 +1634,8 @@ model Leaderboard {
   assertIncludes(indexTs, 'export type LeaderboardOrderByWithAggregationInput = LeaderboardTypes.LeaderboardOrderByWithAggregationInput;');
   assertIncludes(typesPy, 'class LeaderboardOrderByWithAggregationInput:');
   assertIncludes(typesPy, '    _sum: Optional[Dict[str, Union[str, SortOrderInput]]] = None');
+  assertIncludes(typesPy, '    in_: Optional[List[Optional[str]]] = None');
+  assertIncludes(typesPy, '    not_in: Optional[List[Optional[str]]] = None');
   assertIncludes(initPy, 'LeaderboardOrderByWithAggregationInput,');
   assertIncludes(initPy, '"LeaderboardOrderByWithAggregationInput"');
 });

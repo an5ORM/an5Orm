@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **NULL-safe `in` / `notIn` filtering in `sql-utils.ts` and nullable Python filter list typing (`sql-utils.ts`, `generator/src/python-generator.ts`)**: Updated `sql-utils.ts` `parseWhere()` to split `null` out of `in`/`notIn` arrays into `(col IN (...) OR col IS NULL)` / `(col NOT IN (...) AND col IS NOT NULL)` predicates, and widened generated Python `StringFilter`, `IntFilter`, `NumberFilter`, and `DateTimeFilter` `in_`/`not_in` annotations to `Optional[List[Optional[...]]]` matching TypeScript's `(T | null)[]`; verified in `test/unit.test.js` and `test/generator-regressions.test.js`.
+
 ### Added
 - **`<Model>OrderByWithAggregationInput` on generated TypeScript & Python clients (`generator/src/code-generator.ts`, `generator/src/python-generator.ts`)**: Generated `<Model>OrderByWithAggregationInput` (extending scalar `OrderByInput` with `_count`, `_sum`, `_avg`, `_min`, and `_max` aggregate sort fields including `SortOrderInput` null placement) and wired it into `<Model>GroupByArgs` across both languages (plus `namespace An5` and Python `__init__.py` exports); verified in `test/generator-regressions.test.js`.
 - **`NullsOrder` and `SortOrderInput` generation on TypeScript & Python clients (`generator/src/code-generator.ts`, `generator/src/python-generator.ts`)**: Exported `An5.NullsOrder` (`'first' | 'last'`) and `An5.SortOrderInput` (`{ sort: SortOrder; nulls?: NullsOrder; }`) in generated `base.ts`/`index.ts` and allowed `An5.SortOrder | An5.SortOrderInput` on optional model fields in `<Model>OrderByInput`; generated and re-exported `SortOrderInput` (`an5_orm_types.py` / `__init__.py`) and widened `<Model>OrderByInput` plus `order_by` args (`FindManyArgs`/`FindFirstArgs`/`GroupByArgs`) to accept strings, `SortOrderInput`, or dicts cleanly; verified in `test/generator-regressions.test.js`.

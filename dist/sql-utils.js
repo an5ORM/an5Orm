@@ -331,40 +331,37 @@ function parseWhere(modelName, where, params, prefix = "", ctx = {}) {
                                 conditions.push(insensitive && typeof opVal === "string" ? `LOWER(${col}) = LOWER(@${pName})` : `${col} = @${pName}`);
                             }
                         }
-                        else if (op === "in") {
+                        else if (op === "in" || op === "notIn") {
                             if (!Array.isArray(opVal)) {
-                                throw new Error(`Filter operator 'in' on field '${key}' must be an array`);
+                                throw new Error(`Filter operator '${op}' on field '${key}' must be an array`);
                             }
+                            const negate = op === "notIn";
                             if (opVal.length === 0) {
-                                conditions.push("1 = 0");
+                                conditions.push(negate ? "1 = 1" : "1 = 0");
                             }
                             else {
-                                const lower = insensitive && opVal.some((item) => typeof item === "string");
-                                const inParams = [];
-                                opVal.forEach((item, idx) => {
-                                    const inParamName = `${paramName}_in_${idx}`;
-                                    params[inParamName] = item;
-                                    inParams.push(lower && typeof item === "string" ? `LOWER(@${inParamName})` : `@${inParamName}`);
-                                });
-                                conditions.push(`${lower ? `LOWER(${col})` : col} IN (${inParams.join(", ")})`);
-                            }
-                        }
-                        else if (op === "notIn") {
-                            if (!Array.isArray(opVal)) {
-                                throw new Error(`Filter operator 'notIn' on field '${key}' must be an array`);
-                            }
-                            if (opVal.length === 0) {
-                                conditions.push("1 = 1");
-                            }
-                            else {
-                                const lower = insensitive && opVal.some((item) => typeof item === "string");
-                                const inParams = [];
-                                opVal.forEach((item, idx) => {
-                                    const inParamName = `${paramName}_notin_${idx}`;
-                                    params[inParamName] = item;
-                                    inParams.push(lower && typeof item === "string" ? `LOWER(@${inParamName})` : `@${inParamName}`);
-                                });
-                                conditions.push(`${lower ? `LOWER(${col})` : col} NOT IN (${inParams.join(", ")})`);
+                                const hasNull = opVal.some((item) => item === null);
+                                const nonNull = opVal.filter((item) => item !== null && item !== undefined);
+                                if (nonNull.length === 0) {
+                                    conditions.push(hasNull ? (negate ? `${col} IS NOT NULL` : `${col} IS NULL`) : (negate ? "1 = 1" : "1 = 0"));
+                                }
+                                else {
+                                    const lower = insensitive && nonNull.some((item) => typeof item === "string");
+                                    const suffix = negate ? "notin" : "in";
+                                    const inParams = [];
+                                    nonNull.forEach((item, idx) => {
+                                        const inParamName = `${paramName}_${suffix}_${idx}`;
+                                        params[inParamName] = item;
+                                        inParams.push(lower && typeof item === "string" ? `LOWER(@${inParamName})` : `@${inParamName}`);
+                                    });
+                                    const listPred = `${lower ? `LOWER(${col})` : col} ${negate ? "NOT IN" : "IN"} (${inParams.join(", ")})`;
+                                    if (hasNull) {
+                                        conditions.push(negate ? `(${listPred} AND ${col} IS NOT NULL)` : `(${listPred} OR ${col} IS NULL)`);
+                                    }
+                                    else {
+                                        conditions.push(listPred);
+                                    }
+                                }
                             }
                         }
                         else if (op === "contains") {

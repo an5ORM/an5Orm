@@ -478,6 +478,18 @@ test('parseWhere supports mode insensitive in sql-utils', () => {
   const overrideSql = parseWhere('user', { name: { not: { equals: 'Son', mode: 'default' }, mode: 'insensitive' } }, overrideParams);
   assertEq(overrideSql, 'NOT ([name] = @name_not_name_equals)');
   assertEq(overrideParams.name_not_name_equals, 'Son');
+
+  const nullInParams = {};
+  const nullInSql = parseWhere('user', { name: { in: ['Alice', null] } }, nullInParams);
+  assertEq(nullInSql, '([name] IN (@name_in_0) OR [name] IS NULL)');
+  assertEq(nullInParams.name_in_0, 'Alice');
+
+  const nullNotInParams = {};
+  const nullNotInSql = parseWhere('user', { name: { notIn: ['Alice', null] } }, nullNotInParams);
+  assertEq(nullNotInSql, '([name] NOT IN (@name_notin_0) AND [name] IS NOT NULL)');
+  assertEq(nullNotInParams.name_notin_0, 'Alice');
+  assertEq(parseWhere('user', { name: { in: [null] } }, {}), '[name] IS NULL');
+  assertEq(parseWhere('user', { name: { notIn: [null] } }, {}), '[name] IS NOT NULL');
 });
 
 // ─── buildOrderBy tests ──────────────────────────────────────────────────────
