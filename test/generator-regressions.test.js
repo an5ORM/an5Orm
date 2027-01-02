@@ -1696,6 +1696,37 @@ model Metric {
   assertIncludes(modelTs, '_max?: { id?: true; status?: true; amount?: true; note?: true } | MetricScalarFieldEnum | MetricScalarFieldEnum[];');
 });
 
+test('Rust, Go, and .NET generators emit take=0, LIKE escaping, ILIKE, and NULL-safe IN/NOT IN guards', async () => {
+  const models = await parse('sql-parity-guards', `
+model Item {
+  id    NVARCHAR(64) @id @default(uuid())
+  code  NVARCHAR(255)
+  group NVARCHAR(64)
+  @@map("items")
+}
+`, 'sqlite');
+
+  const rustDir = path.join(tmpRoot, 'sql-parity-rust');
+  new RustGenerator(rustDir).generate(models);
+  const rustClient = fs.readFileSync(path.join(rustDir, 'src', 'client.rs'), 'utf8');
+  assertIncludes(rustClient, 'if args.take == Some(0) { return Ok(Vec::new()); }');
+
+  const goDir = path.join(tmpRoot, 'sql-parity-go');
+  new GolangGenerator(goDir).generate(models);
+  const goClient = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
+  assertIncludes(goClient, 'func escapeLikePattern(raw string, dialect Dialect) (string, bool)');
+  assertIncludes(goClient, `escapeClause = " ESCAPE '!'"`);
+
+  const dotnetDir = path.join(tmpRoot, 'sql-parity-dotnet');
+  new DotnetGenerator(dotnetDir).generate(models);
+  const dotnetCtx = fs.readFileSync(path.join(dotnetDir, 'An5DbContext.cs'), 'utf8');
+  assertIncludes(dotnetCtx, 'private static string BuildLikeCondition(');
+  assertIncludes(dotnetCtx, `var escapeClause = needsEscape ? " ESCAPE '!'" : string.Empty;`);
+  assertIncludes(dotnetCtx, `if (dialect == An5Dialect.Postgres) return $"{col} ILIKE {p}{escapeClause}";`);
+  assertIncludes(dotnetCtx, `parts.Add(opSql == "IN" ? $"{col} IS NULL" : $"{col} IS NOT NULL");`);
+  assertIncludes(dotnetCtx, `outList.Add(op == "in" ? $"({listExpr} OR {col} IS NULL)" : $"({listExpr} AND {col} IS NOT NULL)");`);
+});
+
 // ─── Summary ──────────────────────────────────────────────────────────────────
 
 run()

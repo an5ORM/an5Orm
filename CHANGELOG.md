@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Generator regression guards for Rust, Go, and .NET SQL parity (`test/generator-regressions.test.js`)**: Added assertions verifying `RustGenerator` `take: Some(0)` short-circuiting, `GolangGenerator` `escapeLikePattern()` / `ESCAPE '!'`, and `DotnetGenerator` `BuildLikeCondition()`, PostgreSQL `ILIKE`, and NULL-safe `IN`/`NOT IN` partitioning.
 - **Expanded `sql-utils.ts` SQLite execution & contract tests (`test/query-semantics.test.js`)**: Added tests covering NULL-safe `in`/`notIn` (empty, mixed `[val, null]`, `[null]`, and `not: { in | notIn }` with `mode: 'insensitive'`), literal `LIKE` wildcard escaping (`%`, `_`, `!`, `[` with `ESCAPE '!'`), and `SortOrderInput` (`nulls: 'first' | 'last'` plus invalid-option rejection).
 
 ### Fixed
