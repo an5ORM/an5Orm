@@ -1495,6 +1495,22 @@ type whereResult struct {
 \tArgs   []interface{}
 }
 
+// escapeLikePattern escapes SQL LIKE wildcards using '!' when special characters are present.
+func escapeLikePattern(raw string, dialect Dialect) (string, bool) {
+\tneedsEscape := strings.ContainsAny(raw, "%_") ||
+\t\t(dialect == DialectMssql && strings.Contains(raw, "[")) ||
+\t\t(dialect == DialectMysql && strings.Contains(raw, "\\\\"))
+\tif !needsEscape {
+\t\treturn raw, false
+\t}
+\treplacer := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+\tescaped := replacer.Replace(raw)
+\tif dialect == DialectMssql {
+\t\tescaped = strings.ReplaceAll(escaped, "[", "![")
+\t}
+\treturn escaped, true
+}
+
 // buildStringFilter converts a StringFilter to SQL fragments.
 func buildStringFilter(col string, f *StringFilter, dialect Dialect, args []interface{}, ph func(int) string) (string, []interface{}, error) {
 \tif f == nil {
@@ -1508,15 +1524,20 @@ func buildStringFilter(col string, f *StringFilter, dialect Dialect, args []inte
 \t\t\treturn "", nil, fmt.Errorf("invalid string filter mode '%s'; expected 'default' or 'insensitive'", f.Mode)
 \t\t}
 \t}
-\tformatPattern := func(pattern string) string {
-\t\targs = append(args, pattern)
+\tformatPattern := func(raw string, prefix, suffix string) string {
+\t\tescaped, hasEscape := escapeLikePattern(raw, dialect)
+\t\targs = append(args, prefix+escaped+suffix)
+\t\tescapeClause := ""
+\t\tif hasEscape {
+\t\t\tescapeClause = " ESCAPE '!'"
+\t\t}
 \t\tif !insensitive {
-\t\t\treturn col + " LIKE " + ph(len(args))
+\t\t\treturn col + " LIKE " + ph(len(args)) + escapeClause
 \t\t}
 \t\tif dialect == DialectPostgres {
-\t\t\treturn col + " ILIKE " + ph(len(args))
+\t\t\treturn col + " ILIKE " + ph(len(args)) + escapeClause
 \t\t}
-\t\treturn "LOWER(" + col + ") LIKE LOWER(" + ph(len(args)) + ")"
+\t\treturn "LOWER(" + col + ") LIKE LOWER(" + ph(len(args)) + ")" + escapeClause
 \t}
 \tvar parts []string
 \tif f.Equals != nil {
@@ -1536,13 +1557,13 @@ func buildStringFilter(col string, f *StringFilter, dialect Dialect, args []inte
 \t\t}
 \t}
 \tif f.Contains != nil {
-\t\tparts = append(parts, formatPattern("%"+*f.Contains+"%"))
+\t\tparts = append(parts, formatPattern(*f.Contains, "%", "%"))
 \t}
 \tif f.StartsWith != nil {
-\t\tparts = append(parts, formatPattern(*f.StartsWith+"%"))
+\t\tparts = append(parts, formatPattern(*f.StartsWith, "", "%"))
 \t}
 \tif f.EndsWith != nil {
-\t\tparts = append(parts, formatPattern("%"+*f.EndsWith))
+\t\tparts = append(parts, formatPattern(*f.EndsWith, "%", ""))
 \t}
 \tif f.Gt != nil {
 \t\targs = append(args, *f.Gt)
@@ -2751,16 +2772,21 @@ func (c *TableClient[T]) buildMapFilterExpr(colExpr string, label string, val in
 \t\t\tif !ok {
 \t\t\t\treturn "", nil, fmt.Errorf("'%s' operator on '%s' requires a string", op, label)
 \t\t\t}
-\t\t\tpat := "%" + s + "%"
-\t\t\tif op == "startsWith" { pat = s + "%" }
-\t\t\tif op == "endsWith" { pat = "%" + s }
+\t\t\tescaped, hasEscape := escapeLikePattern(s, c.Dialect)
+\t\t\tpat := "%" + escaped + "%"
+\t\t\tif op == "startsWith" { pat = escaped + "%" }
+\t\t\tif op == "endsWith" { pat = "%" + escaped }
 \t\t\targs = append(args, pat)
+\t\t\tescapeClause := ""
+\t\t\tif hasEscape {
+\t\t\t\tescapeClause = " ESCAPE '!'"
+\t\t\t}
 \t\t\tif !insensitive {
-\t\t\t\tparts = append(parts, colExpr+" LIKE "+pHFunc(len(args)))
+\t\t\t\tparts = append(parts, colExpr+" LIKE "+pHFunc(len(args))+escapeClause)
 \t\t\t} else if c.Dialect == DialectPostgres {
-\t\t\t\tparts = append(parts, colExpr+" ILIKE "+pHFunc(len(args)))
+\t\t\t\tparts = append(parts, colExpr+" ILIKE "+pHFunc(len(args))+escapeClause)
 \t\t\t} else {
-\t\t\t\tparts = append(parts, "LOWER("+colExpr+") LIKE LOWER("+pHFunc(len(args))+")")
+\t\t\t\tparts = append(parts, "LOWER("+colExpr+") LIKE LOWER("+pHFunc(len(args))+")"+escapeClause)
 \t\t\t}
 \t\tcase "gt", "gte", "lt", "lte":
 \t\t\tif v == nil {
