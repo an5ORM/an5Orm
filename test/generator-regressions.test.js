@@ -1716,6 +1716,9 @@ model Item {
   const goClient = fs.readFileSync(path.join(goDir, 'client.go'), 'utf8');
   assertIncludes(goClient, 'func escapeLikePattern(raw string, dialect Dialect) (string, bool)');
   assertIncludes(goClient, `escapeClause = " ESCAPE '!'"`);
+  assertIncludes(goClient, 'func (c *TableClient[T]) formatOrderExpr(colExpr string, dir string, nulls string) string');
+  assertIncludes(goClient, 'func parseSortOrderSpec(raw interface{}, strict bool) (string, string, error)');
+  assertIncludes(goClient, 'return colExpr + " " + dir + " NULLS " + nulls');
 
   const dotnetDir = path.join(tmpRoot, 'sql-parity-dotnet');
   new DotnetGenerator(dotnetDir).generate(models);

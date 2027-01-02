@@ -2571,6 +2571,136 @@ func readStringSliceField(v reflect.Value, name string) []string {
 \treturn out
 }
 
+func (c *TableClient[T]) formatOrderExpr(colExpr string, dir string, nulls string) string {
+\tif nulls == "" {
+\t\treturn colExpr + " " + dir
+\t}
+\tif c.Dialect == DialectPostgres || c.Dialect == DialectSqlite {
+\t\treturn colExpr + " " + dir + " NULLS " + nulls
+\t}
+\tnullRank, nonNullRank := 1, 0
+\tif nulls == "FIRST" {
+\t\tnullRank, nonNullRank = 0, 1
+\t}
+\treturn fmt.Sprintf("CASE WHEN %s IS NULL THEN %d ELSE %d END ASC, %s %s", colExpr, nullRank, nonNullRank, colExpr, dir)
+}
+
+func parseSortOrderSpec(raw interface{}, strict bool) (string, string, error) {
+\tif raw == nil {
+\t\treturn "", "", nil
+\t}
+\tswitch d := raw.(type) {
+\tcase string:
+\t\tdir := strings.ToUpper(strings.TrimSpace(d))
+\t\tif dir != "ASC" && dir != "DESC" {
+\t\t\tif strict {
+\t\t\t\treturn "", "", fmt.Errorf("invalid sort direction '%s'", d)
+\t\t\t}
+\t\t\treturn "ASC", "", nil
+\t\t}
+\t\treturn dir, "", nil
+\tcase SortOrder:
+\t\tdir := strings.ToUpper(strings.TrimSpace(string(d)))
+\t\tif dir != "ASC" && dir != "DESC" {
+\t\t\tif strict {
+\t\t\t\treturn "", "", fmt.Errorf("invalid sort direction '%s'", string(d))
+\t\t\t}
+\t\t\treturn "ASC", "", nil
+\t\t}
+\t\treturn dir, "", nil
+\tcase *SortOrder:
+\t\tif d == nil {
+\t\t\treturn "", "", nil
+\t\t}
+\t\tdir := strings.ToUpper(strings.TrimSpace(string(*d)))
+\t\tif dir != "ASC" && dir != "DESC" {
+\t\t\tif strict {
+\t\t\t\treturn "", "", fmt.Errorf("invalid sort direction '%s'", string(*d))
+\t\t\t}
+\t\t\treturn "ASC", "", nil
+\t\t}
+\t\treturn dir, "", nil
+\t}
+\trv := reflect.ValueOf(raw)
+\tfor rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {
+\t\tif rv.IsNil() {
+\t\t\treturn "", "", nil
+\t\t}
+\t\trv = rv.Elem()
+\t}
+\tif rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+\t\trawSort := ""
+\t\thasSort := false
+\t\trawNulls := ""
+\t\thasNulls := false
+\t\tfor _, mk := range rv.MapKeys() {
+\t\t\tkey := strings.ToLower(strings.TrimSpace(mk.String()))
+\t\t\tmv := rv.MapIndex(mk).Interface()
+\t\t\tswitch key {
+\t\t\tcase "sort":
+\t\t\t\thasSort = true
+\t\t\t\tif s, ok := mv.(string); ok {
+\t\t\t\t\trawSort = s
+\t\t\t\t} else if so, ok := mv.(SortOrder); ok {
+\t\t\t\t\trawSort = string(so)
+\t\t\t\t} else if soPtr, ok := mv.(*SortOrder); ok && soPtr != nil {
+\t\t\t\t\trawSort = string(*soPtr)
+\t\t\t\t} else if strict {
+\t\t\t\t\treturn "", "", fmt.Errorf("invalid sort direction value %T", mv)
+\t\t\t\t}
+\t\t\tcase "nulls":
+\t\t\t\tif mv != nil {
+\t\t\t\t\thasNulls = true
+\t\t\t\t\tif s, ok := mv.(string); ok {
+\t\t\t\t\t\trawNulls = s
+\t\t\t\t\t} else if strict {
+\t\t\t\t\t\treturn "", "", fmt.Errorf("invalid nulls placement value %T", mv)
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\tdefault:
+\t\t\t\tif strict {
+\t\t\t\t\treturn "", "", fmt.Errorf("unknown SortOrderInput key '%s'", mk.String())
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif !hasSort && strict {
+\t\t\treturn "", "", fmt.Errorf("SortOrderInput requires 'sort' field")
+\t\t}
+\t\tdir := strings.ToUpper(strings.TrimSpace(rawSort))
+\t\tif dir == "" && !strict {
+\t\t\tdir = "ASC"
+\t\t}
+\t\tif dir != "ASC" && dir != "DESC" {
+\t\t\tif strict {
+\t\t\t\treturn "", "", fmt.Errorf("invalid sort direction '%s'", rawSort)
+\t\t\t}
+\t\t\tdir = "ASC"
+\t\t}
+\t\tnulls := ""
+\t\tif hasNulls {
+\t\t\tn := strings.ToUpper(strings.TrimSpace(rawNulls))
+\t\t\tif n != "" {
+\t\t\t\tif n != "FIRST" && n != "LAST" {
+\t\t\t\t\tif strict {
+\t\t\t\t\t\treturn "", "", fmt.Errorf("invalid nulls placement '%s'", rawNulls)
+\t\t\t\t\t}
+\t\t\t\t} else {
+\t\t\t\t\tnulls = n
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\treturn dir, nulls, nil
+\t}
+\tif strict {
+\t\treturn "", "", fmt.Errorf("invalid sort direction value %T", raw)
+\t}
+\ts := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", raw)))
+\tif s != "DESC" {
+\t\ts = "ASC"
+\t}
+\treturn s, "", nil
+}
+
 func (c *TableClient[T]) parseOrderByValue(val interface{}) string {
 \tif val == nil {
 \t\treturn ""
@@ -2635,12 +2765,12 @@ func (c *TableClient[T]) parseOrderByValue(val interface{}) string {
 \t\t\t}
 \t\t\tsort.Strings(mapKeys)
 \t\t\tfor _, k := range mapKeys {
-\t\t\t\tmv := fmt.Sprintf("%v", cur.MapIndex(reflect.ValueOf(k)).Interface())
-\t\t\t\tdirection := strings.ToUpper(mv)
-\t\t\t\tif direction != "DESC" {
-\t\t\t\t\tdirection = "ASC"
+\t\t\t\tmv := cur.MapIndex(reflect.ValueOf(k)).Interface()
+\t\t\t\tdir, nulls, _ := parseSortOrderSpec(mv, false)
+\t\t\t\tif dir == "" {
+\t\t\t\t\tcontinue
 \t\t\t\t}
-\t\t\t\tparts = append(parts, c.quoteName(c.toSnakeCase(k))+" "+direction)
+\t\t\t\tparts = append(parts, c.formatOrderExpr(c.quoteName(c.toSnakeCase(k)), dir, nulls))
 \t\t\t}
 \t\t}
 \t}
@@ -3626,29 +3756,12 @@ func (c *TableClient[T]) parseOrderByWithModel(modelName string, val interface{}
 \t\t\t\t\treturn "", fmt.Errorf("unknown field '%s' in orderBy for model '%s'", k, modelName)
 \t\t\t\t}
 \t\t\t\tmv := cur.MapIndex(reflect.ValueOf(k)).Interface()
-\t\t\t\tswitch d := mv.(type) {
-\t\t\t\tcase string:
-\t\t\t\t\tdir := strings.ToUpper(strings.TrimSpace(d))
-\t\t\t\t\tif dir != "ASC" && dir != "DESC" {
-\t\t\t\t\t\treturn "", fmt.Errorf("invalid sort direction '%s' in orderBy for '%s.%s'", d, modelName, k)
-\t\t\t\t\t}
-\t\t\t\t\tparts = append(parts, c.quoteName(goToSnakeCase(k))+" "+dir)
-\t\t\t\tcase SortOrder:
-\t\t\t\t\tdir := strings.ToUpper(strings.TrimSpace(string(d)))
-\t\t\t\t\tif dir != "ASC" && dir != "DESC" {
-\t\t\t\t\t\treturn "", fmt.Errorf("invalid sort direction '%s' in orderBy for '%s.%s'", string(d), modelName, k)
-\t\t\t\t\t}
-\t\t\t\t\tparts = append(parts, c.quoteName(goToSnakeCase(k))+" "+dir)
-\t\t\t\tcase *SortOrder:
-\t\t\t\t\tif d != nil {
-\t\t\t\t\t\tdir := strings.ToUpper(strings.TrimSpace(string(*d)))
-\t\t\t\t\t\tif dir != "ASC" && dir != "DESC" {
-\t\t\t\t\t\t\treturn "", fmt.Errorf("invalid sort direction '%s' in orderBy for '%s.%s'", string(*d), modelName, k)
-\t\t\t\t\t\t}
-\t\t\t\t\t\tparts = append(parts, c.quoteName(goToSnakeCase(k))+" "+dir)
-\t\t\t\t\t}
-\t\t\t\tdefault:
-\t\t\t\t\treturn "", fmt.Errorf("invalid sort direction value %T in orderBy for '%s.%s'", mv, modelName, k)
+\t\t\t\tdir, nulls, err := parseSortOrderSpec(mv, true)
+\t\t\t\tif err != nil {
+\t\t\t\t\treturn "", fmt.Errorf("%s in orderBy for '%s.%s'", err.Error(), modelName, k)
+\t\t\t\t}
+\t\t\t\tif dir != "" {
+\t\t\t\t\tparts = append(parts, c.formatOrderExpr(c.quoteName(goToSnakeCase(k)), dir, nulls))
 \t\t\t\t}
 \t\t\t}
 \t\tdefault:
