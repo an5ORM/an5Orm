@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **Expanded `sql-utils.ts` SQLite execution & contract tests (`test/query-semantics.test.js`)**: Added tests covering NULL-safe `in`/`notIn` (empty, mixed `[val, null]`, `[null]`, and `not: { in | notIn }` with `mode: 'insensitive'`), literal `LIKE` wildcard escaping (`%`, `_`, `!`, `[` with `ESCAPE '!'`), and `SortOrderInput` (`nulls: 'first' | 'last'` plus invalid-option rejection).
+
 ### Fixed
 - **SQL Server `LIKE` wildcard escaping & `SortOrderInput` (`nulls: 'first' | 'last'`) parity in `sql-utils.ts` (`sql-utils.ts`)**: Escaped `%`, `_`, `!`, and `[` with `ESCAPE '!'` inside `parseWhere()` `contains`/`startsWith`/`endsWith` predicates (only when special characters are present), and updated `buildOrderBy()` to support `{ sort, nulls: 'first' | 'last' }` via `CASE WHEN [col] IS NULL` ordering while skipping `undefined`/`null` values and rejecting invalid `nulls` options; verified in `test/unit.test.js`.
 - **String, array, and boolean-map aggregate selector types on generated TypeScript `AggregateArgs` & `GroupByArgs` (`generator/src/code-generator.ts`)**: Expanded `_count`, `_sum`, `_avg`, `_min`, and `_max` selector types on generated TypeScript `<Model>AggregateArgs` and `<Model>GroupByArgs` to accept string field names (`'_all'` or scalar/numeric field names), string arrays, and boolean maps matching `@an5/adapters` and Python clients; verified in `test/generator-regressions.test.js` and `test/generator.test.js`.
