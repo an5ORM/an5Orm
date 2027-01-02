@@ -1891,7 +1891,7 @@ ${(() => {
                 }
 
                 var col = colPrefix + An5Provider.Quote(An5ClientMetadata.ResolveColumn(modelName, name), dialect);
-                AppendTypedFilter(parts, col, name, val, parameters, ref paramIdx);
+                AppendTypedFilter(parts, col, name, val, parameters, ref paramIdx, dialect);
             }
             return string.Join(" AND ", parts);
         }
@@ -1978,7 +1978,7 @@ ${(() => {
                             var resolvedCol = An5ClientMetadata.ResolveColumn(modelName, aggProp.Name);
                             expr = $"{sqlFn}({An5Provider.Quote(resolvedCol, dialect)})";
                         }
-                        AppendTypedFilter(parts, expr, $"{name}.{aggProp.Name}", aggVal, parameters, ref paramIdx);
+                        AppendTypedFilter(parts, expr, $"{name}.{aggProp.Name}", aggVal, parameters, ref paramIdx, dialect);
                     }
                     continue;
                 }
@@ -1986,7 +1986,7 @@ ${(() => {
                 var scalarCol = An5ClientMetadata.ResolveColumn(modelName, name);
                 if (!bySet.Contains(scalarCol))
                     throw new ArgumentException($"Field '{name}' in having clause must be included in 'by' fields or wrapped in an aggregate filter (_count, _sum, _avg, _min, _max).");
-                AppendTypedFilter(parts, An5Provider.Quote(scalarCol, dialect), name, val, parameters, ref paramIdx);
+                AppendTypedFilter(parts, An5Provider.Quote(scalarCol, dialect), name, val, parameters, ref paramIdx, dialect);
             }
             return string.Join(" AND ", parts);
         }
@@ -2040,7 +2040,7 @@ ${(() => {
                             var resolvedCol = An5ClientMetadata.ResolveColumn(modelName, field);
                             expr = $"{sqlFn}({An5Provider.Quote(resolvedCol, dialect)})";
                         }
-                        parts.AddRange(BuildDictFieldConditions(expr, $"{key}.{field}", aggDict[field], parameters, ref paramIdx));
+                        parts.AddRange(BuildDictFieldConditions(expr, $"{key}.{field}", aggDict[field], parameters, ref paramIdx, false, dialect));
                     }
                     continue;
                 }
@@ -2050,17 +2050,17 @@ ${(() => {
                 var scalarCol = An5ClientMetadata.ResolveColumn(modelName, key);
                 if (!bySet.Contains(scalarCol))
                     throw new ArgumentException($"Field '{key}' in having clause must be included in 'by' fields or wrapped in an aggregate filter (_count, _sum, _avg, _min, _max).");
-                parts.AddRange(BuildDictFieldConditions(An5Provider.Quote(scalarCol, dialect), key, value, parameters, ref paramIdx));
+                parts.AddRange(BuildDictFieldConditions(An5Provider.Quote(scalarCol, dialect), key, value, parameters, ref paramIdx, false, dialect));
             }
             return string.Join(" AND ", parts);
         }
 
-        private static void AppendTypedFilter(List<string> parts, string col, string name, object val, Dictionary<string, object> parameters, ref int paramIdx)
+        private static void AppendTypedFilter(List<string> parts, string col, string name, object val, Dictionary<string, object> parameters, ref int paramIdx, An5Dialect dialect = An5Dialect.Mssql)
         {
             switch (val)
             {
                 case StringFilter sf:
-                    AppendStringFilter(parts, col, name, sf, parameters, ref paramIdx);
+                    AppendStringFilter(parts, col, name, sf, parameters, ref paramIdx, dialect);
                     break;
                 case IntFilter inf:
                     AppendComparableFilter(parts, col, inf.Equals, inf.Not, inf.Gt, inf.Gte, inf.Lt, inf.Lte, inf.In, inf.NotIn, parameters, ref paramIdx);
@@ -2091,7 +2091,27 @@ ${(() => {
             }
         }
 
-        private static void AppendStringFilter(List<string> parts, string col, string fieldName, StringFilter f, Dictionary<string, object> parameters, ref int paramIdx)
+        private static string BuildLikeCondition(string col, string raw, string prefix, string suffix, bool insensitive, Dictionary<string, object> parameters, ref int paramIdx, An5Dialect dialect)
+        {
+            var needsEscape = raw.IndexOf('%') >= 0
+                || raw.IndexOf('_') >= 0
+                || (dialect == An5Dialect.Mssql && raw.IndexOf('[') >= 0)
+                || (dialect == An5Dialect.Mysql && raw.IndexOf('\\\\') >= 0);
+            var escaped = raw;
+            if (needsEscape)
+            {
+                escaped = escaped.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_");
+                if (dialect == An5Dialect.Mssql)
+                    escaped = escaped.Replace("[", "![");
+            }
+            var p = AddParam(parameters, ref paramIdx, $"{prefix}{escaped}{suffix}");
+            var escapeClause = needsEscape ? " ESCAPE '!'" : string.Empty;
+            if (!insensitive) return $"{col} LIKE {p}{escapeClause}";
+            if (dialect == An5Dialect.Postgres) return $"{col} ILIKE {p}{escapeClause}";
+            return $"LOWER({col}) LIKE LOWER({p}){escapeClause}";
+        }
+
+        private static void AppendStringFilter(List<string> parts, string col, string fieldName, StringFilter f, Dictionary<string, object> parameters, ref int paramIdx, An5Dialect dialect = An5Dialect.Mssql)
         {
             if (f == null) return;
             var insensitive = false;
@@ -2113,20 +2133,11 @@ ${(() => {
                 parts.Add(insensitive ? $"LOWER({col}) <> LOWER({p})" : $"{col} <> {p}");
             }
             if (f.Contains != null)
-            {
-                var p = AddParam(parameters, ref paramIdx, $"%{f.Contains}%");
-                parts.Add(insensitive ? $"LOWER({col}) LIKE LOWER({p})" : $"{col} LIKE {p}");
-            }
+                parts.Add(BuildLikeCondition(col, f.Contains, "%", "%", insensitive, parameters, ref paramIdx, dialect));
             if (f.StartsWith != null)
-            {
-                var p = AddParam(parameters, ref paramIdx, $"{f.StartsWith}%");
-                parts.Add(insensitive ? $"LOWER({col}) LIKE LOWER({p})" : $"{col} LIKE {p}");
-            }
+                parts.Add(BuildLikeCondition(col, f.StartsWith, string.Empty, "%", insensitive, parameters, ref paramIdx, dialect));
             if (f.EndsWith != null)
-            {
-                var p = AddParam(parameters, ref paramIdx, $"%{f.EndsWith}");
-                parts.Add(insensitive ? $"LOWER({col}) LIKE LOWER({p})" : $"{col} LIKE {p}");
-            }
+                parts.Add(BuildLikeCondition(col, f.EndsWith, "%", string.Empty, insensitive, parameters, ref paramIdx, dialect));
             if (f.Gt != null) parts.Add($"{col} > {AddParam(parameters, ref paramIdx, f.Gt)}");
             if (f.Gte != null) parts.Add($"{col} >= {AddParam(parameters, ref paramIdx, f.Gte)}");
             if (f.Lt != null) parts.Add($"{col} < {AddParam(parameters, ref paramIdx, f.Lt)}");
@@ -2386,7 +2397,7 @@ ${(() => {
                 }
 
                 var col = colPrefix + An5Provider.Quote(An5ClientMetadata.ResolveColumn(modelName, key), dialect);
-                parts.AddRange(BuildDictFieldConditions(col, key, value, parameters, ref paramIdx));
+                parts.AddRange(BuildDictFieldConditions(col, key, value, parameters, ref paramIdx, false, dialect));
             }
             return string.Join(" AND ", parts);
         }
@@ -2398,7 +2409,7 @@ ${(() => {
             return false;
         }
 
-        private static List<string> BuildDictFieldConditions(string col, string key, object value, Dictionary<string, object> parameters, ref int paramIdx, bool inheritedInsensitive = false)
+        private static List<string> BuildDictFieldConditions(string col, string key, object value, Dictionary<string, object> parameters, ref int paramIdx, bool inheritedInsensitive = false, An5Dialect dialect = An5Dialect.Mssql)
         {
             if (value == null) return new List<string> { $"{col} IS NULL" };
             if (!(value is IDictionary<string, object> opMap))
@@ -2432,7 +2443,7 @@ ${(() => {
                         if (val == null) outList.Add($"{col} IS NOT NULL");
                         else if (val is IDictionary<string, object> nested)
                         {
-                            var nc = BuildDictFieldConditions(col, key, nested, parameters, ref paramIdx, insensitive);
+                            var nc = BuildDictFieldConditions(col, key, nested, parameters, ref paramIdx, insensitive, dialect);
                             if (nc.Count > 0) outList.Add("NOT (" + string.Join(" AND ", nc) + ")");
                         }
                         else if (IsNonScalarCollection(val))
@@ -2457,18 +2468,15 @@ ${(() => {
                         break;
                     case "contains":
                         if (!(val is string sc)) throw new ArgumentException($"'contains' on '{key}' requires a string.");
-                        var pc = AddParam(parameters, ref paramIdx, $"%{sc}%");
-                        outList.Add(insensitive ? $"LOWER({col}) LIKE LOWER({pc})" : $"{col} LIKE {pc}");
+                        outList.Add(BuildLikeCondition(col, sc, "%", "%", insensitive, parameters, ref paramIdx, dialect));
                         break;
                     case "startsWith":
                         if (!(val is string ss)) throw new ArgumentException($"'startsWith' on '{key}' requires a string.");
-                        var ps = AddParam(parameters, ref paramIdx, $"{ss}%");
-                        outList.Add(insensitive ? $"LOWER({col}) LIKE LOWER({ps})" : $"{col} LIKE {ps}");
+                        outList.Add(BuildLikeCondition(col, ss, string.Empty, "%", insensitive, parameters, ref paramIdx, dialect));
                         break;
                     case "endsWith":
                         if (!(val is string se)) throw new ArgumentException($"'endsWith' on '{key}' requires a string.");
-                        var pe = AddParam(parameters, ref paramIdx, $"%{se}");
-                        outList.Add(insensitive ? $"LOWER({col}) LIKE LOWER({pe})" : $"{col} LIKE {pe}");
+                        outList.Add(BuildLikeCondition(col, se, "%", string.Empty, insensitive, parameters, ref paramIdx, dialect));
                         break;
                     case "gt":
                     case "gte":
