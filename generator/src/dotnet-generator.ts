@@ -2180,20 +2180,38 @@ ${(() => {
         private static void AppendInFilter<TVal>(List<string> parts, string col, string opSql, string emptySql, List<TVal> items, Dictionary<string, object> parameters, ref int paramIdx, bool insensitive = false)
         {
             if (items == null) return;
-            if (items.Count == 0)
+            var nonNullItems = new List<TVal>(items.Count);
+            var hasNull = false;
+            foreach (var item in items)
             {
-                parts.Add(emptySql);
+                if (item == null || ReferenceEquals(item, DBNull.Value))
+                {
+                    hasNull = true;
+                    continue;
+                }
+                nonNullItems.Add(item);
+            }
+            if (nonNullItems.Count == 0)
+            {
+                if (hasNull)
+                    parts.Add(opSql == "IN" ? $"{col} IS NULL" : $"{col} IS NOT NULL");
+                else
+                    parts.Add(emptySql);
                 return;
             }
-            var useLower = insensitive && typeof(TVal) == typeof(string) && items.TrueForAll(v => v != null);
-            var phs = new List<string>(items.Count);
-            foreach (var item in items)
+            var useLower = insensitive && typeof(TVal) == typeof(string);
+            var phs = new List<string>(nonNullItems.Count);
+            foreach (var item in nonNullItems)
             {
                 var ph = AddParam(parameters, ref paramIdx, item);
                 phs.Add(useLower ? $"LOWER({ph})" : ph);
             }
             var lhs = useLower ? $"LOWER({col})" : col;
-            parts.Add($"{lhs} {opSql} ({string.Join(", ", phs)})");
+            var listExpr = $"{lhs} {opSql} ({string.Join(", ", phs)})";
+            if (hasNull)
+                parts.Add(opSql == "IN" ? $"({listExpr} OR {col} IS NULL)" : $"({listExpr} AND {col} IS NOT NULL)");
+            else
+                parts.Add(listExpr);
         }
 
         private static string BuildDictLogicalCondition(
@@ -2487,15 +2505,24 @@ ${(() => {
                         if (val == null || val is string || val is byte[] || val is System.Collections.IDictionary || !(val is System.Collections.IEnumerable seq))
                             throw new ArgumentException($"'{op}' on '{key}' requires a collection.");
                         var items = new List<object>();
+                        var hasNull = false;
                         var allStrings = true;
                         foreach (var item in seq)
                         {
+                            if (item == null || item == DBNull.Value)
+                            {
+                                hasNull = true;
+                                continue;
+                            }
                             if (!(item is string)) allStrings = false;
                             items.Add(item);
                         }
                         if (items.Count == 0)
                         {
-                            outList.Add(op == "in" ? "1=0" : "1=1");
+                            if (hasNull)
+                                outList.Add(op == "in" ? $"{col} IS NULL" : $"{col} IS NOT NULL");
+                            else
+                                outList.Add(op == "in" ? "1=0" : "1=1");
                             break;
                         }
                         var useLower = insensitive && allStrings;
@@ -2506,7 +2533,11 @@ ${(() => {
                             phs.Add(useLower ? $"LOWER({ph})" : ph);
                         }
                         var lhs = useLower ? $"LOWER({col})" : col;
-                        outList.Add(op == "in" ? $"{lhs} IN ({string.Join(", ", phs)})" : $"{lhs} NOT IN ({string.Join(", ", phs)})");
+                        var listExpr = op == "in" ? $"{lhs} IN ({string.Join(", ", phs)})" : $"{lhs} NOT IN ({string.Join(", ", phs)})";
+                        if (hasNull)
+                            outList.Add(op == "in" ? $"({listExpr} OR {col} IS NULL)" : $"({listExpr} AND {col} IS NOT NULL)");
+                        else
+                            outList.Add(listExpr);
                         break;
                     }
                 }
