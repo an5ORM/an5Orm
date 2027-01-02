@@ -1725,6 +1725,8 @@ model Item {
   assertIncludes(dotnetCtx, `if (dialect == An5Dialect.Postgres) return $"{col} ILIKE {p}{escapeClause}";`);
   assertIncludes(dotnetCtx, `parts.Add(opSql == "IN" ? $"{col} IS NULL" : $"{col} IS NOT NULL");`);
   assertIncludes(dotnetCtx, `outList.Add(op == "in" ? $"({listExpr} OR {col} IS NULL)" : $"({listExpr} AND {col} IS NOT NULL)");`);
+  assertIncludes(dotnetCtx, 'private static string FormatOrderExpr(string col, object rawSpec, An5Dialect dialect)');
+  assertIncludes(dotnetCtx, 'return $"{col} {dirStr} NULLS {nulls}";');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────

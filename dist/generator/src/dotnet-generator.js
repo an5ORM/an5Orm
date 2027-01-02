@@ -1303,6 +1303,37 @@ ${(() => {
             throw new ArgumentException($"Unsupported Where payload type '{whereVal.GetType().Name}'.");
         }
 
+        private static string FormatOrderExpr(string col, object rawSpec, An5Dialect dialect)
+        {
+            var dirRaw = rawSpec?.ToString() ?? string.Empty;
+            string nulls = null;
+            if (rawSpec is IDictionary<string, object> specObj)
+            {
+                dirRaw = specObj.TryGetValue("sort", out var s) && s != null ? s.ToString() : string.Empty;
+                if (specObj.TryGetValue("nulls", out var rn) && rn is string ns)
+                {
+                    var up = ns.Trim().ToUpperInvariant();
+                    if (up == "FIRST" || up == "LAST") nulls = up;
+                }
+            }
+            else if (rawSpec is IDictionary<string, string> specStr)
+            {
+                dirRaw = specStr.TryGetValue("sort", out var s) && s != null ? s : string.Empty;
+                if (specStr.TryGetValue("nulls", out var ns) && !string.IsNullOrEmpty(ns))
+                {
+                    var up = ns.Trim().ToUpperInvariant();
+                    if (up == "FIRST" || up == "LAST") nulls = up;
+                }
+            }
+            var dirStr = dirRaw?.Trim().ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
+            if (nulls == null) return $"{col} {dirStr}";
+            if (dialect == An5Dialect.Postgres || dialect == An5Dialect.Sqlite)
+                return $"{col} {dirStr} NULLS {nulls}";
+            var nullRank = nulls == "FIRST" ? 0 : 1;
+            var nonNullRank = nulls == "FIRST" ? 1 : 0;
+            return $"CASE WHEN {col} IS NULL THEN {nullRank} ELSE {nonNullRank} END ASC, {col} {dirStr}";
+        }
+
         public static string BuildOrderBy(object orderByVal, string modelName, An5Dialect dialect)
         {
             if (orderByVal == null) return "";
@@ -1318,9 +1349,8 @@ ${(() => {
                     foreach (var kv in dict)
                     {
                         if (kv.Value == null) continue;
-                        var dirStr = kv.Value.ToString()?.ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
                         var col = An5Provider.Quote(An5ClientMetadata.ResolveColumn(modelName, kv.Key), dialect);
-                        orderParts.Add($"{col} {dirStr}");
+                        orderParts.Add(FormatOrderExpr(col, kv.Value, dialect));
                     }
                     continue;
                 }
@@ -1329,9 +1359,8 @@ ${(() => {
                     foreach (var kv in sdict)
                     {
                         if (string.IsNullOrEmpty(kv.Value)) continue;
-                        var dirStr = kv.Value.ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
                         var col = An5Provider.Quote(An5ClientMetadata.ResolveColumn(modelName, kv.Key), dialect);
-                        orderParts.Add($"{col} {dirStr}");
+                        orderParts.Add(FormatOrderExpr(col, kv.Value, dialect));
                     }
                     continue;
                 }
@@ -1339,9 +1368,8 @@ ${(() => {
                 {
                     var dirObj = prop.GetValue(entry);
                     if (dirObj == null) continue;
-                    var dirStr = dirObj.ToString()?.ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
                     var col = An5Provider.Quote(An5ClientMetadata.ResolveColumn(modelName, prop.Name), dialect);
-                    orderParts.Add($"{col} {dirStr}");
+                    orderParts.Add(FormatOrderExpr(col, dirObj, dialect));
                 }
             }
             return orderParts.Count > 0 ? "ORDER BY " + string.Join(", ", orderParts) : "";

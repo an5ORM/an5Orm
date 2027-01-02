@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Cross-dialect `SortOrderInput` (`{ sort, nulls: 'first' | 'last' }`) support in standalone `.NET` client generator (`generator/src/dotnet-generator.ts`)**: Added `FormatOrderExpr()` inside `An5WhereBuilder.BuildOrderBy()` emitting native `NULLS FIRST`/`NULLS LAST` on PostgreSQL/SQLite and `CASE WHEN ... IS NULL` prefix ordering on MySQL/SQL Server; guarded in `test/generator-regressions.test.js`.
 - **Generator regression guards for Rust, Go, and .NET SQL parity (`test/generator-regressions.test.js`)**: Added assertions verifying `RustGenerator` `take: Some(0)` short-circuiting, `GolangGenerator` `escapeLikePattern()` / `ESCAPE '!'`, and `DotnetGenerator` `BuildLikeCondition()`, PostgreSQL `ILIKE`, and NULL-safe `IN`/`NOT IN` partitioning.
 - **Expanded `sql-utils.ts` SQLite execution & contract tests (`test/query-semantics.test.js`)**: Added tests covering NULL-safe `in`/`notIn` (empty, mixed `[val, null]`, `[null]`, and `not: { in | notIn }` with `mode: 'insensitive'`), literal `LIKE` wildcard escaping (`%`, `_`, `!`, `[` with `ESCAPE '!'`), and `SortOrderInput` (`nulls: 'first' | 'last'` plus invalid-option rejection).
 
